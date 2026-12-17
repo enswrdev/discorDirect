@@ -1,4 +1,4 @@
-**TR** | [EN](README.md)
+**TR** | [EN](README.md) | [RU](README.ru.md)
 
 # DiscordDirect
 
@@ -29,10 +29,18 @@ Kurulum betiği:
 
 Kurulum tekrar çalıştırıldığında mevcut servisi durdurup dosyaları günceller.
 
+Rusya'daki ağlar veya DNS zehirlenmesi yaşanan ağlar için Rusya profili kurulumunu kullanın. Kaldırma işlemi ortaktır.
+
 ## Kaldırma
 
 ```powershell
 irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/uninstall.ps1 | iex
+```
+
+Kurulumdan sonra terminalden de kaldırabilirsiniz. Onay sorar:
+
+```powershell
+discordirect uninstall
 ```
 
 Kaldırma betiği yalnızca `DiscordDirect` servisini, `%ProgramFiles%\DiscordDirect` klasörünü ve kendi eklediği `PATH` girdisini (`%ProgramFiles%\DiscordDirect\bin`) siler. Diğer GoodbyeDPI kurulumlarına, WinDivert sürücüsüne ve Windows ağ/DNS ayarlarına dokunmaz.
@@ -43,15 +51,19 @@ Kurulumdan sonra `PATH` değişikliğini alması için yeni bir terminal açın 
 
 ```powershell
 discordirect update    # GitHub Releases'i kontrol et ve en son kararlı sürümü kur
-discordirect test      # servis, hostlist, WinDivert dosyaları ve HTTPS bağlantısını test et
+discordirect test      # servis, hostlist, WinDivert, HTTPS ve TCP ping gecikmesini test et
 discordirect status    # servis, hostlist ve dosya durumunu göster
+discordirect autofix   # dosyaları, servisi, PATH girdisini ve profili onar
+discordirect uninstall # [Y/N] sorarak kaldır (-y veya --yes ile sormadan)
 discordirect version   # sürüm bilgisini yazdır
 discordirect help      # komut yardımını göster
 ```
 
-- `discordirect update`, kurulu sürümü (`%ProgramFiles%\DiscordDirect\VERSION.txt`) GitHub'daki en son kararlı sürümle karşılaştırır. Daha yeni bir sürüm varsa SHA-256 doğrulaması yapan ve servisi yeniden başlatan kurulum akışını çalıştırır. Yönetici yetkisi yalnızca güncelleme gerektiğinde UAC ile istenir. Sürüm zaten güncelse kurulu sürümü yazdırıp çıkar.
-- `discordirect test`, `DiscordDirect` servisinin çalıştığını, hostlist'in yüklendiğini, `WinDivert.dll` ve `WinDivert64.sys` dosyalarının bulunduğunu ve `https://discord.com/` ile `https://www.youtube.com/` adreslerine HTTPS isteklerinin başarılı olduğunu kontrol eder. Trafiği değiştirmez ve Discord oturum açma testinin yerini tutmaz.
+- `discordirect update`, kurulu sürümü (`%ProgramFiles%\DiscordDirect\VERSION.txt`) GitHub'daki en son kararlı sürümle karşılaştırır. Daha yeni bir sürüm varsa SHA-256 doğrulaması yapan ve servisi yeniden başlatan kurulum akışını çalıştırır. Etkin Rusya profilini korur. Yönetici yetkisi yalnızca güncelleme gerektiğinde UAC ile istenir. Sürüm zaten güncelse kurulu sürümü yazdırıp çıkar.
+- `discordirect test`, `DiscordDirect` servisinin çalıştığını, hostlist'in yüklendiğini, `WinDivert.dll` ve `WinDivert64.sys` dosyalarının bulunduğunu ve `https://discord.com/` ile `https://www.youtube.com/` adreslerine HTTPS isteklerinin başarılı olduğunu kontrol eder. Ayrıca `discord.com`, `gateway.discord.gg`, `cdn.discordapp.com` ve `discord.media` adreslerine TCP 443 bağlantı gecikmesini milisaniye olarak ölçer. Trafiği değiştirmez ve Discord oturum açma testinin yerini tutmaz. Kontroller başarısız olursa `discordirect autofix` önerir.
 - `discordirect status` sürüm, servis, hostlist ve dosya bilgilerini yazdırır. Yalnızca servis çalışıyorsa 0 çıkış kodunu döndürür. `discordirect test` yalnızca tüm kontroller geçerse 0 çıkış kodunu döndürür.
+- `discordirect autofix`, bozulmuş veya eksik kurulumu onarır: en son kararlı sürümü SHA-256 doğrulamasıyla yeniden kurar, servisi yeniden kaydedip başlatır, `PATH` girdisini düzeltir ve etkin Rusya profilini korur. Gerekirse yönetici yetkisini UAC ile ister.
+- `discordirect uninstall`, `[Y/N]` onay sorusu gösterir. Yalnızca `Y`/`y` (veya `E`/`e`) devam eder. Betiklerde soruyu atlamak için `discordirect uninstall -y` veya `--yes` kullanın.
 - Mevcut terminaliniz `discordirect` komutunu tanımıyorsa yeni bir terminal açın. Açık olan terminaller `PATH` değişikliğini almaz.
 
 Doğrudan çalıştırılabilir dosyayı da kullanabilirsiniz:
@@ -59,6 +71,32 @@ Doğrudan çalıştırılabilir dosyayı da kullanabilirsiniz:
 ```powershell
 & "C:\Program Files\DiscordDirect\DiscordDirect.exe" update
 ```
+
+## Rusya profili
+
+Upstream GoodbyeDPI'nin Rusya hızlı başlangıcı (`1_russia_blacklist_dnsredir.cmd`), DPI atlatmayı DNS zehirlenmesine karşı Yandex DNS'e 1253 portundan yönlendirme (`77.88.8.8:1253`, `2a02:6b8::feed:0ff:1253`) ve büyük bir Rusya kara listesiyle birleştirir. DiscordDirect hostlist tabanlı tasarımını korur ve Rusya profili ekler: DNS yönlendirmesi yalnızca alan adı Discord hostlist'iyle eşleşen DNS sorgularına uygulanır. Diğer tüm DNS sorguları değiştirilmeden geçer ve Windows DNS ayarları değişmez.
+
+Rusya profilini kurun veya bu profile geçin:
+
+```powershell
+irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/install-russia.ps1 | iex
+```
+
+Bu komut aynı kurulum betiğini `--russia` servis parametresiyle çalıştırır. Kaldırma ortaktır:
+
+```powershell
+# kurulu DiscordDirect 1.2.0+ sürümünden
+discordirect uninstall
+
+# veya bağımsız kaldırma betiği
+irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/uninstall.ps1 | iex
+```
+
+Notlar:
+
+- `discordirect update` ve `discordirect autofix`, `%ProgramFiles%\DiscordDirect\MODE.txt` dosyasını okuyarak etkin profili korur.
+- `install.ps1` betiğini Rusya sarmalayıcısı olmadan çalıştırmak standart profile (DNS yönlendirmesi olmadan) geri döner.
+- Rusya profili DNS ayrıştırıcı ve filtre derleme testleriyle kapsanmıştır, ancak bir Rusya ISS ağında canlı test edilmemiştir. Farklı ISS davranışı için `discordirect test` ve gerekirse `discordirect autofix` çalıştırın.
 
 ## Nasıl çalışır?
 
@@ -71,7 +109,7 @@ WinDivert filtresi yalnızca şu paketleri yakalar:
 - Giden TCP port 443 paketleri: içeriği TLS handshake kaydı ile başlayanlar (`0x16 0x03`, yani TLS ClientHello).
 - Giden TCP port 80 paketleri: içeriği HTTP metodu ile başlayanlar (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`).
 
-Gelen paketler, UDP/QUIC paketleri, büyük veri paketleri ve diğer portlar hiç yakalanmaz.
+Standart profilde gelen paketler, UDP/QUIC paketleri, büyük veri paketleri ve diğer portlar hiç yakalanmaz. Rusya profilinde ayrıca giden UDP/53 DNS sorguları ve Yandex DNS'in 1253 portundan gelen yanıtları yakalanır; ancak yalnızca alan adı Discord hostlist'iyle eşleşen DNS sorguları yönlendirilir, diğer DNS paketleri değiştirilmeden geri gönderilir.
 
 Yakalanan bir paket için:
 
@@ -95,7 +133,7 @@ GoodbyeDPI'nin bazı işlemleri tüm bağlantılara uygulanır. DiscordDirect bu
 | `-q` / QUIC engelleme | UDP 443 üzerindeki tüm QUIC trafiğini hostlist'ten bağımsız olarak düşürür. |
 | `-p` / pasif DPI engelleme | Gelen RST/HTTP yönlendirme paketlerini hostname eşleşmesi olmadan düşürür. |
 | SYN+ACK pencere boyutu küçültme | Hostname bilgisi TCP el sıkışmasında henüz yoktur; tüm port 80/443 bağlantılarını etkiler. |
-| `--dns-addr`, `--dnsv6-addr` | DNS'i küresel olarak yönlendirir. |
+| `--dns-addr`, `--dnsv6-addr` | DNS'i küresel olarak yönlendirir. Özel DNS seçenekleri reddedilir; Rusya profili (`--russia`) yalnızca hostlist ile eşleşen Discord DNS sorgularını Yandex DNS'e 1253 portundan yönlendirir. |
 | `--allow-no-sni` | SNI tespit edilemeyen bağlantıları Discord sayar. |
 
 Ayrıca DiscordDirect süreç (process) izleme, DLL enjeksiyonu, firewall kuralı, VPN veya proxy kullanmaz. Yalnızca alan adı/hostlist tabanlı WinDivert filtresi kullanır.
@@ -164,7 +202,7 @@ GitHub Actions (`Build and Test DiscordDirect`):
 
 ## Test kapsamı hakkında not
 
-Otomatik testler hostlist eşleşme kurallarını, TLS SNI ayrıştırmayı, ECH/SNI olmayan durumların atlanmasını ve WinDivert filtre ifadesinin derlenmesini doğrular. Canlı ağ testi yapılan bir ISS ortamında `discord.com` eşleşirken `youtube.com`, Cloudflare ve Google bağlantılarının değiştirilmediği paket günlüğünde doğrulanmıştır. Farklı ISS'lerin DPI davranışı değişebilir; Superonline gibi bazı ağlarda farklı TTL değeri gerekebilir (`--set-ttl 3` gibi). Discord uygulamasının uçtan uca oturum açma testi hedef ağda ayrıca denenmelidir.
+Otomatik testler hostlist eşleşme kurallarını, TLS SNI ayrıştırmayı, ECH/SNI olmayan durumların atlanmasını ve WinDivert filtre ifadesinin derlenmesini doğrular. Canlı ağ testi yapılan bir ISS ortamında `discord.com` eşleşirken `youtube.com`, Cloudflare ve Google bağlantılarının değiştirilmediği paket günlüğünde doğrulanmıştır. Farklı ISS'lerin DPI davranışı değişebilir; Superonline gibi bazı ağlarda farklı TTL değeri gerekebilir (`--set-ttl 3` gibi). Discord uygulamasının uçtan uca oturum açma testi hedef ağda ayrıca denenmelidir. Rusya DNS profili QNAME ayrıştırma, hostlist izolasyonu ve WinDivert filtre derleme testleriyle kapsanmıştır, ancak bir Rusya ISS ağında canlı test edilmemiştir.
 
 ## Lisans ve kaynak
 

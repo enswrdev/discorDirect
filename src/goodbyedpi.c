@@ -25,6 +25,7 @@
 #include "fakepackets.h"
 #include "version.h"
 #include "cli.h"
+#include "dns_query.h"
 
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
@@ -171,6 +172,7 @@ static struct option long_options[] = {
     {"log",         required_argument, 0, 1000 },
     {"version",     no_argument,       0, 1001 },
     {"help",        no_argument,       0,  'h' },
+    {"russia",      no_argument,       0, 1003 },
     {0,             0,                 0,   0  }
 };
 
@@ -551,6 +553,7 @@ int main(int argc, char *argv[]) {
         ipv6_tcp, ipv6_tcp_data, ipv6_udp_data
     } packet_type;
     bool debug_exit = false;
+    int russia_mode = 0, do_custom_dns_redirect = 0;
     int i, should_reinject, should_recalc_checksum = 0;
     int sni_ok = 0;
     int opt;
@@ -780,6 +783,7 @@ int main(int argc, char *argv[]) {
                     !do_dnsv4_redirect)
                 {
                     do_dnsv4_redirect = 1;
+                    do_custom_dns_redirect = 1;
                     if (inet_pton(AF_INET, optarg, &dnsv4_addr) != 1) {
                         puts("DNS address parameter error!");
                         exit(ERROR_DNS_V4_ADDR);
@@ -796,6 +800,7 @@ int main(int argc, char *argv[]) {
                     !do_dnsv6_redirect)
                 {
                     do_dnsv6_redirect = 1;
+                    do_custom_dns_redirect = 1;
                     if (inet_pton(AF_INET6, optarg, dnsv6_addr.s6_addr) != 1) {
                         puts("DNS address parameter error!");
                         exit(ERROR_DNS_V6_ADDR);
@@ -964,6 +969,17 @@ int main(int argc, char *argv[]) {
                 cli_print_help();
                 exit(EXIT_SUCCESS);
                 break;
+            case 1003: // --russia
+                russia_mode = 1;
+                do_dnsv4_redirect = 1;
+                do_dnsv6_redirect = 1;
+                dnsv4_port = dnsv6_port = htons(1253);
+                if (inet_pton(AF_INET, "77.88.8.8", &dnsv4_addr) != 1 ||
+                    inet_pton(AF_INET6, "2a02:6b8::feed:0ff", dnsv6_addr.s6_addr) != 1) {
+                    puts("Russia DNS address error!");
+                    exit(ERROR_DEFAULT);
+                }
+                break;
             default:
                 puts("Usage: DiscordDirect.exe [OPTION...]\n"
                 " -p          block passive DPI\n"
@@ -1029,12 +1045,16 @@ int main(int argc, char *argv[]) {
                 " --log         <file>     write packet decision log lines (match/pass) to file.\n"
                 "                          Off by default; intended for testing.\n"
                 " --version                print DiscordDirect version and exit.\n"
+                " --russia                 hostlist-scoped DNS redirect for Discord names to Yandex DNS\n"
+                "                          (77.88.8.8:1253 / 2a02:6b8::feed:0ff:1253) to avoid DNS poisoning.\n"
                 "\n"
                 "DiscordDirect notes:\n"
                 " - A hostlist is always required. Tricks are applied ONLY to connections whose\n"
                 "   TLS SNI or HTTP Host matches the hostlist (Subdomains supported).\n"
                 " - -p, -q, --dns-addr, --dnsv6-addr and --allow-no-sni are rejected because they\n"
                 "   cannot be limited to hostlist-matched connections.\n"
+                " - --russia is the Russia profile: only DNS queries whose QNAME matches the\n"
+                "   Discord hostlist are redirected to Yandex DNS on port 1253.\n"
                 " - Default profile: TLS/HTTP splitting (-e 2 -f 2 --native-frag --reverse-frag)\n"
                 "   plus fake packets with TTL 5 (--set-ttl 5).\n\n");
                 puts("LEGACY modesets:\n"
@@ -1071,9 +1091,10 @@ int main(int argc, char *argv[]) {
              "packets without a hostname match and would affect all connections.");
         exit(ERROR_DEFAULT);
     }
-    if (do_dnsv4_redirect || do_dnsv6_redirect) {
-        puts("ERROR: DNS redirection is disabled in DiscordDirect.\n"
-             "DiscordDirect does not change DNS or any global network settings.");
+    if (do_custom_dns_redirect || ((do_dnsv4_redirect || do_dnsv6_redirect) && !russia_mode)) {
+        puts("ERROR: Custom DNS redirection is disabled in DiscordDirect.\n"
+             "DiscordDirect does not change Windows DNS settings. Use --russia for the\n"
+             "hostlist-scoped Discord DNS redirect profile (Yandex DNS on port 1253).");
         exit(ERROR_DEFAULT);
     }
     if (do_allow_no_sni) {
@@ -1102,6 +1123,12 @@ int main(int argc, char *argv[]) {
     }
     do_blacklist = 1;
     do_allow_no_sni = 0;
+
+    if (russia_mode) {
+        printf("Russia mode: DNS queries for Discord hostlist entries are redirected to\n"
+               "77.88.8.8:1253 (IPv4) / 2a02:6b8::feed:0ff:1253 (IPv6); other DNS queries pass unchanged.\n");
+        flush_dns_cache();
+    }
 
     if (!http_fragment_size)
         http_fragment_size = 2;
@@ -1187,11 +1214,13 @@ int main(int argc, char *argv[]) {
     filter_num = 0;
 
     /*
-     * DiscordDirect uses a dedicated narrow filter:
-     * only outbound TCP TLS ClientHello / HTTP request packets on ports 443/80.
-     * No inbound packets, UDP/QUIC packets or global DROP filters are registered.
+     * Standard profile: a narrow filter for outbound TCP TLS ClientHello /
+     * HTTP request packets on ports 443/80. No inbound packets, UDP/QUIC
+     * packets or global DROP filters are registered.
+     * Russia profile adds hostlist-scoped DNS query/reply capture for Yandex
+     * DNS on port 1253; unmatched DNS packets are passed through unchanged.
      */
-    filters[filter_num] = init(FILTER_DISCORD_DIRECT, 0);
+    filters[filter_num] = init(russia_mode ? FILTER_DISCORD_RUSSIA : FILTER_DISCORD_DIRECT, 0);
     w_filter = filters[filter_num];
     filter_num++;
 
@@ -1519,21 +1548,52 @@ int main(int argc, char *argv[]) {
                 }
             }
 
-            /* Else if we got UDP packet with data */
+            /* Else if we got UDP packet with data.
+             * DNS redirection is only active in --russia profile. Only DNS
+             * queries whose QNAME matches the Discord hostlist are redirected
+             * to Yandex DNS on port 1253; every other DNS packet passes through
+             * unchanged. */
             else if ((do_dnsv4_redirect && (packet_type == ipv4_udp_data)) ||
                      (do_dnsv6_redirect && (packet_type == ipv6_udp_data)))
             {
-                if (!addr.Outbound) {
-                    if ((packet_v4 && dns_handle_incoming(&ppIpHdr->DstAddr, ppUdpHdr->DstPort,
-                                        packet_data, packet_dataLen,
-                                        &dns_conn_info, 0))
-                        ||
-                        (packet_v6 && dns_handle_incoming(ppIpV6Hdr->DstAddr, ppUdpHdr->DstPort,
-                                        packet_data, packet_dataLen,
-                                        &dns_conn_info, 1)))
+                if (addr.Outbound) {
+                    if (dns_is_dns_packet(packet_data, packet_dataLen, 1) &&
+                        dns_query_matches_hostlist(packet_data, packet_dataLen))
                     {
-                        /* Changing source IP and port to the values
-                         * from DNS conntrack */
+                        int handled = FALSE;
+                        if (packet_v4)
+                            handled = dns_handle_outgoing(&ppIpHdr->SrcAddr, ppUdpHdr->SrcPort,
+                                        &ppIpHdr->DstAddr, ppUdpHdr->DstPort,
+                                        packet_data, packet_dataLen, 0);
+                        else if (packet_v6)
+                            handled = dns_handle_outgoing((uint32_t*)&ppIpV6Hdr->SrcAddr, ppUdpHdr->SrcPort,
+                                        (uint32_t*)&ppIpV6Hdr->DstAddr, ppUdpHdr->DstPort,
+                                        packet_data, packet_dataLen, 1);
+                        if (handled) {
+                            if (packet_v4) {
+                                ppIpHdr->DstAddr = dnsv4_addr;
+                                ppUdpHdr->DstPort = dnsv4_port;
+                            }
+                            else if (packet_v6) {
+                                ipv6_copy_addr(ppIpV6Hdr->DstAddr, (uint32_t*)dnsv6_addr.s6_addr);
+                                ppUdpHdr->DstPort = dnsv6_port;
+                            }
+                            should_recalc_checksum = 1;
+                            if (do_dns_verb)
+                                puts("[DNS] Redirected Discord DNS query to Yandex DNS:1253");
+                        }
+                    }
+                    /* Unmatched queries are reinjected unchanged. */
+                }
+                else {
+                    int handled = FALSE;
+                    if (packet_v4)
+                        handled = dns_handle_incoming(&ppIpHdr->DstAddr, ppUdpHdr->DstPort,
+                                    packet_data, packet_dataLen, &dns_conn_info, 0);
+                    else if (packet_v6)
+                        handled = dns_handle_incoming((uint32_t*)&ppIpV6Hdr->DstAddr, ppUdpHdr->DstPort,
+                                    packet_data, packet_dataLen, &dns_conn_info, 1);
+                    if (handled) {
                         if (packet_v4)
                             ppIpHdr->SrcAddr = dns_conn_info.dstip[0];
                         else if (packet_v6)
@@ -1542,47 +1602,7 @@ int main(int argc, char *argv[]) {
                         ppUdpHdr->SrcPort = dns_conn_info.dstport;
                         should_recalc_checksum = 1;
                     }
-                    else {
-                        if (dns_is_dns_packet(packet_data, packet_dataLen, 0))
-                            should_reinject = 0;
-
-                        if (do_dns_verb && !should_reinject) {
-                            printf("[DNS] Error handling incoming packet: srcport = %hu, dstport = %hu\n",
-                               ntohs(ppUdpHdr->SrcPort), ntohs(ppUdpHdr->DstPort));
-                        }
-                    }
-                }
-
-                else if (addr.Outbound) {
-                    if ((packet_v4 && dns_handle_outgoing(&ppIpHdr->SrcAddr, ppUdpHdr->SrcPort,
-                                        &ppIpHdr->DstAddr, ppUdpHdr->DstPort,
-                                        packet_data, packet_dataLen, 0))
-                        ||
-                        (packet_v6 && dns_handle_outgoing(ppIpV6Hdr->SrcAddr, ppUdpHdr->SrcPort,
-                                        ppIpV6Hdr->DstAddr, ppUdpHdr->DstPort,
-                                        packet_data, packet_dataLen, 1)))
-                    {
-                        /* Changing destination IP and port to the values
-                         * from configuration */
-                        if (packet_v4) {
-                            ppIpHdr->DstAddr = dnsv4_addr;
-                            ppUdpHdr->DstPort = dnsv4_port;
-                        }
-                        else if (packet_v6) {
-                            ipv6_copy_addr(ppIpV6Hdr->DstAddr, (uint32_t*)dnsv6_addr.s6_addr);
-                            ppUdpHdr->DstPort = dnsv6_port;
-                        }
-                        should_recalc_checksum = 1;
-                    }
-                    else {
-                        if (dns_is_dns_packet(packet_data, packet_dataLen, 1))
-                            should_reinject = 0;
-
-                        if (do_dns_verb && !should_reinject) {
-                            printf("[DNS] Error handling outgoing packet: srcport = %hu, dstport = %hu\n",
-                               ntohs(ppUdpHdr->SrcPort), ntohs(ppUdpHdr->DstPort));
-                        }
-                    }
+                    /* Unmatched or non-DNS replies are reinjected unchanged. */
                 }
             }
 
