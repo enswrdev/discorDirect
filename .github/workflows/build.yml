@@ -1,0 +1,145 @@
+name: Build and Test DiscordDirect
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.0-D.zip
+  WINDIVERT_NAME: WinDivert-2.2.0-D.zip
+  WINDIVERT_BASENAME: WinDivert-2.2.0-D
+  WINDIVERT_SHA256: 1d461cfdfa7ba88ebcfbb3603b71b703e9f72aba8aeff99a75ce293e6f89d2ba
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run hostlist and TLS SNI isolation unit tests
+        run: bash tests/run_tests.sh
+
+      - name: Install MinGW-w64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64
+
+      - name: Cache WinDivert archive
+        id: windivert-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WINDIVERT_NAME }}
+          key: ${{ env.WINDIVERT_SHA256 }}
+
+      - name: Download WinDivert
+        if: steps.windivert-cache.outputs.cache-hit != 'true'
+        run: wget -q ${{ env.WINDIVERT_URL }} -O ${{ env.WINDIVERT_NAME }}
+
+      - name: Verify WinDivert SHA-256
+        run: echo "${{ env.WINDIVERT_SHA256 }}  ${{ env.WINDIVERT_NAME }}" | sha256sum -c -
+
+      - name: Unpack WinDivert
+        run: unzip -q ${{ env.WINDIVERT_NAME }}
+
+      - name: Build DiscordDirect.exe (Windows x64)
+        run: |
+          make -C src clean
+          make -C src CPREFIX=x86_64-w64-mingw32- BIT64=1 \
+            WINDIVERTHEADERS=../${{ env.WINDIVERT_BASENAME }}/include \
+            WINDIVERTLIBS=../${{ env.WINDIVERT_BASENAME }}/x64 -j4
+
+      - name: Build WinDivert filter smoke test (Windows x64)
+        run: |
+          mkdir -p release-test
+          x86_64-w64-mingw32-gcc -std=c99 -Wall -Wextra \
+            -I src -I ${{ env.WINDIVERT_BASENAME }}/include \
+            tests/test_filter.c \
+            -L ${{ env.WINDIVERT_BASENAME }}/x64 -lWinDivert \
+            -o release-test/test_filter.exe
+
+      - name: Prepare release files
+        id: stage
+        run: |
+          set -euo pipefail
+          rm -rf release dist
+          mkdir -p release dist
+          cp src/DiscordDirect.exe dist/
+          cp ${{ env.WINDIVERT_BASENAME }}/x64/WinDivert.dll dist/
+          cp ${{ env.WINDIVERT_BASENAME }}/x64/WinDivert64.sys dist/
+          cp discord-hosts.txt LICENSE dist/
+
+          VERSION=$(tr -d '\r\n' < VERSION)
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          {
+            echo "DiscordDirect ${VERSION}"
+            echo "GoodbyeDPI-Turkey v0.2.3rc3"
+            echo "Commit ${GITHUB_SHA}"
+            echo "Build date $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > dist/VERSION.txt
+
+          (cd dist && sha256sum DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt) > release/SHA256SUMS.txt
+          (cd dist && zip -q -9 -r ../release/DiscordDirect-win64.zip DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt)
+          (cd release && sha256sum DiscordDirect-win64.zip) >> release/SHA256SUMS.txt
+
+          cp dist/VERSION.txt release/VERSION.txt
+          cp discord-hosts.txt release/discord-hosts.txt
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload filter smoke test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test
+          path: release-test/
+
+      - name: Upload Windows x64 release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiscordDirect-win64
+          path: release/
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --title "DiscordDirect $TAG" --generate-notes
+          fi
+
+  windows-smoke-test:
+    needs: test-and-build
+    runs-on: windows-latest
+    steps:
+      - name: Download filter smoke test
+        uses: actions/download-artifact@v4
+        with:
+          name: release-test
+          path: release-test
+
+      - name: Download release files
+        uses: actions/download-artifact@v4
+        with:
+          name: DiscordDirect-win64
+          path: release
+
+      - name: Validate WinDivert filter and executable on Windows
+        shell: pwsh
+        run: |
+          Expand-Archive -Path release/DiscordDirect-win64.zip -DestinationPath release/extracted -Force
+          Copy-Item release/extracted/WinDivert.dll release-test/WinDivert.dll
+          & .\release-test\test_filter.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\release\extracted\DiscordDirect.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

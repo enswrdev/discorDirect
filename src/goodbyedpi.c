@@ -9,6 +9,8 @@
 #include <signal.h>
 #include <unistd.h>
 #include <string.h>
+#include <stdarg.h>
+#include <time.h>
 #include <getopt.h>
 #include <in6addr.h>
 #include <ws2tcpip.h>
@@ -19,46 +21,20 @@
 #include "dnsredir.h"
 #include "ttltrack.h"
 #include "blackwhitelist.h"
+#include "tls_sni.h"
 #include "fakepackets.h"
 
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
 
 #define GOODBYEDPI_VERSION "v0.2.3rc3"
+#define DISCORDDIRECT_VERSION "1.0.0"
 
 #define die() do { sleep(20); exit(EXIT_FAILURE); } while (0)
 
 #define MAX_FILTERS 4
 
-#define DIVERT_NO_LOCALNETSv4_DST "(" \
-                   "(ip.DstAddr < 127.0.0.1 or ip.DstAddr > 127.255.255.255) and " \
-                   "(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and " \
-                   "(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and " \
-                   "(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and " \
-                   "(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)" \
-                   ")"
-#define DIVERT_NO_LOCALNETSv4_SRC "(" \
-                   "(ip.SrcAddr < 127.0.0.1 or ip.SrcAddr > 127.255.255.255) and " \
-                   "(ip.SrcAddr < 10.0.0.0 or ip.SrcAddr > 10.255.255.255) and " \
-                   "(ip.SrcAddr < 192.168.0.0 or ip.SrcAddr > 192.168.255.255) and " \
-                   "(ip.SrcAddr < 172.16.0.0 or ip.SrcAddr > 172.31.255.255) and " \
-                   "(ip.SrcAddr < 169.254.0.0 or ip.SrcAddr > 169.254.255.255)" \
-                   ")"
-
-#define DIVERT_NO_LOCALNETSv6_DST "(" \
-                   "(ipv6.DstAddr > ::1) and " \
-                   "(ipv6.DstAddr < 2001::0 or ipv6.DstAddr > 2001:1::0) and " \
-                   "(ipv6.DstAddr < fc00::0 or ipv6.DstAddr > fe00::0) and " \
-                   "(ipv6.DstAddr < fe80::0 or ipv6.DstAddr > fec0::0) and " \
-                   "(ipv6.DstAddr < ff00::0 or ipv6.DstAddr > ffff::0)" \
-                   ")"
-#define DIVERT_NO_LOCALNETSv6_SRC "(" \
-                   "(ipv6.SrcAddr > ::1) and " \
-                   "(ipv6.SrcAddr < 2001::0 or ipv6.SrcAddr > 2001:1::0) and " \
-                   "(ipv6.SrcAddr < fc00::0 or ipv6.SrcAddr > fe00::0) and " \
-                   "(ipv6.SrcAddr < fe80::0 or ipv6.SrcAddr > fec0::0) and " \
-                   "(ipv6.SrcAddr < ff00::0 or ipv6.SrcAddr > ffff::0)" \
-                   ")"
+#include "discord_filter.h"
 
 /* #IPID# is a template to find&replace */
 #define IPID_TEMPLATE "#IPID#"
@@ -193,11 +169,48 @@ static struct option long_options[] = {
     {"fake-gen",    required_argument, 0,  'j' },
     {"fake-resend", required_argument, 0,  't' },
     {"debug-exit",  optional_argument, 0,  'x' },
+    {"log",         required_argument, 0, 1000 },
+    {"version",     no_argument,       0, 1001 },
     {0,             0,                 0,   0  }
 };
 
 static char *filter_string = NULL;
 static char *filter_passive_string = NULL;
+static FILE *packet_log = NULL;
+
+static void dd_log(const char *fmt, ...) {
+    va_list ap;
+    time_t now;
+    struct tm *tm_now;
+
+    if (!packet_log) return;
+    now = time(NULL);
+    tm_now = localtime(&now);
+    if (tm_now) {
+        fprintf(packet_log, "%04d-%02d-%02d %02d:%02d:%02d ",
+                tm_now->tm_year + 1900, tm_now->tm_mon + 1, tm_now->tm_mday,
+                tm_now->tm_hour, tm_now->tm_min, tm_now->tm_sec);
+    }
+    va_start(ap, fmt);
+    vfprintf(packet_log, fmt, ap);
+    va_end(ap);
+    fputc('\n', packet_log);
+    fflush(packet_log);
+}
+
+static int get_default_hostlist_path(char *buf, size_t bufsize) {
+    char exe_path[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+    char *slash;
+
+    if (len == 0 || len >= MAX_PATH) return FALSE;
+    slash = strrchr(exe_path, '\\');
+    if (!slash) return FALSE;
+    *slash = '\0';
+    if (snprintf(buf, bufsize, "%s\\discord-hosts.txt", exe_path) >= (int)bufsize)
+        return FALSE;
+    return TRUE;
+}
 
 static void add_filter_str(int proto, int port) {
     const char *udp = " or (udp and !impostor and !loopback and " \
@@ -429,52 +442,6 @@ static int find_header_and_get_info(const char *pktdata, unsigned int pktlen,
     return FALSE;
 }
 
-/**
- * Very crude Server Name Indication (TLS ClientHello hostname) extractor.
- */
-static int extract_sni(const char *pktdata, unsigned int pktlen,
-                    char **hostnameaddr, unsigned int *hostnamelen) {
-    unsigned int ptr = 0;
-    unsigned const char *d = (unsigned const char *)pktdata;
-    unsigned const char *hnaddr = 0;
-    int hnlen = 0;
-
-    while (ptr + 8 < pktlen) {
-        /* Search for specific Extensions sequence */
-        if (d[ptr] == '\0' && d[ptr+1] == '\0' && d[ptr+2] == '\0' &&
-            d[ptr+4] == '\0' && d[ptr+6] == '\0' && d[ptr+7] == '\0' &&
-            /* Check Extension length, Server Name list length
-            *  and Server Name length relations
-            */
-            d[ptr+3] - d[ptr+5] == 2 && d[ptr+5] - d[ptr+8] == 3)
-            {
-                if (ptr + 8 + d[ptr+8] > pktlen) {
-                    return FALSE;
-                }
-                hnaddr = &d[ptr+9];
-                hnlen = d[ptr+8];
-                /* Limit hostname size up to 253 bytes */
-                if (hnlen < 3 || hnlen > HOST_MAXLEN) {
-                    return FALSE;
-                }
-                /* Validate that hostname has only ascii lowercase characters */
-                for (int i=0; i<hnlen; i++) {
-                    if (!( (hnaddr[i] >= '0' && hnaddr[i] <= '9') ||
-                         (hnaddr[i] >= 'a' && hnaddr[i] <= 'z') ||
-                         hnaddr[i] == '.' || hnaddr[i] == '-'))
-                    {
-                        return FALSE;
-                    }
-                }
-                *hostnameaddr = (char*)hnaddr;
-                *hostnamelen = (unsigned int)hnlen;
-                return TRUE;
-            }
-        ptr++;
-    }
-    return FALSE;
-}
-
 static inline void change_window_size(const PWINDIVERT_TCPHDR ppTcpHdr, unsigned int size) {
     if (size >= 1 && size <= 0xFFFFu) {
         ppTcpHdr->Window = htons((u_short)size);
@@ -611,6 +578,7 @@ int main(int argc, char *argv[]) {
         do_host_mixedcase = 0,
         do_dnsv4_redirect = 0, do_dnsv6_redirect = 0,
         do_dns_verb = 0, do_tcp_verb = 0, do_blacklist = 0,
+        blacklist_loaded = 0,
         do_allow_no_sni = 0,
         do_fragment_by_sni = 0,
         do_fake_packet = 0,
@@ -662,29 +630,28 @@ int main(int argc, char *argv[]) {
         running_from_service = 0;
     }
 
+    /* DiscordDirect default profile: hostlist-gated TLS/HTTP splitting and
+     * fake packets. Nothing is applied to connections outside the hostlist. */
+    do_fragment_http = do_fragment_https = 1;
+    do_reverse_frag = do_native_frag = 1;
+    http_fragment_size = https_fragment_size = 2;
+    do_fragment_http_persistent = do_fragment_http_persistent_nowait = 1;
+    do_fake_packet = 1;
+    do_wrong_chksum = 1;
+    do_wrong_seq = 1;
+    max_payload_size = 1200;
+
     if (filter_string == NULL)
         filter_string = strdup(FILTER_STRING_TEMPLATE);
     if (filter_passive_string == NULL)
         filter_passive_string = strdup(FILTER_PASSIVE_STRING_TEMPLATE);
 
     printf(
-        "GoodbyeDPI " GOODBYEDPI_VERSION
-        ": Passive DPI blocker and Active DPI circumvention utility\n"
-        "https://github.com/ValdikSS/GoodbyeDPI\n\n"
+        "DiscordDirect " DISCORDDIRECT_VERSION
+        " (based on GoodbyeDPI " GOODBYEDPI_VERSION ")\n"
+        "Discord-only DPI circumvention using a hostlist.\n"
+        "Upstream: https://github.com/ValdikSS/GoodbyeDPI\n\n"
     );
-
-    if (argc == 1) {
-        /* enable mode -9 by default */
-        do_fragment_http = do_fragment_https = 1;
-        do_reverse_frag = do_native_frag = 1;
-        http_fragment_size = https_fragment_size = 2;
-        do_fragment_http_persistent = do_fragment_http_persistent_nowait = 1;
-        do_fake_packet = 1;
-        do_wrong_chksum = 1;
-        do_wrong_seq = 1;
-        do_block_quic = 1;
-        max_payload_size = 1200;
-    }
 
     while ((opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:n", long_options, NULL)) != -1) {
         switch (opt) {
@@ -864,9 +831,10 @@ int main(int argc, char *argv[]) {
             case 'b': // --blacklist
                 do_blacklist = 1;
                 if (!blackwhitelist_load_list(optarg)) {
-                    printf("Can't load blacklist from file!\n");
+                    printf("Terminated: cannot load hostlist from file %s\n", optarg);
                     exit(ERROR_BLACKLIST_LOAD);
                 }
+                blacklist_loaded = 1;
                 break;
             case ']': // --allow-no-sni
                 do_allow_no_sni = 1;
@@ -971,8 +939,20 @@ int main(int argc, char *argv[]) {
             case 'x': // --debug-exit
                 debug_exit = true;
                 break;
+            case 1000: // --log
+                packet_log = fopen(optarg, "a");
+                if (!packet_log) {
+                    printf("Terminated: cannot open log file %s\n", optarg);
+                    exit(ERROR_DEFAULT);
+                }
+                break;
+            case 1001: // --version
+                printf("DiscordDirect " DISCORDDIRECT_VERSION
+                       " (GoodbyeDPI " GOODBYEDPI_VERSION ")\n");
+                exit(EXIT_SUCCESS);
+                break;
             default:
-                puts("Usage: goodbyedpi.exe [OPTION...]\n"
+                puts("Usage: DiscordDirect.exe [OPTION...]\n"
                 " -p          block passive DPI\n"
                 " -q          block QUIC/HTTP3\n"
                 " -r          replace Host with hoSt\n"
@@ -994,6 +974,7 @@ int main(int argc, char *argv[]) {
                 " --blacklist   <txtfile>  perform circumvention tricks only to host names and subdomains from\n"
                 "                          supplied text file (HTTP Host/TLS SNI).\n"
                 "                          This option can be supplied multiple times.\n"
+                "                          Default: discord-hosts.txt next to DiscordDirect.exe.\n"
                 " --allow-no-sni           perform circumvention if TLS SNI can't be detected with --blacklist enabled.\n"
                 " --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.\n"
                 " --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.\n"
@@ -1032,7 +1013,17 @@ int main(int argc, char *argv[]) {
                 "                          (like file transfers) in already established sessions.\n"
                 "                          May skip some huge HTTP requests from being processed.\n"
                 "                          Default (if set): --max-payload 1200.\n"
-                "\n");
+                " --log         <file>     write packet decision log lines (match/pass) to file.\n"
+                "                          Off by default; intended for testing.\n"
+                " --version                print DiscordDirect version and exit.\n"
+                "\n"
+                "DiscordDirect notes:\n"
+                " - A hostlist is always required. Tricks are applied ONLY to connections whose\n"
+                "   TLS SNI or HTTP Host matches the hostlist (Subdomains supported).\n"
+                " - -p, -q, --dns-addr, --dnsv6-addr and --allow-no-sni are rejected because they\n"
+                "   cannot be limited to hostlist-matched connections.\n"
+                " - Default profile: TLS/HTTP splitting (-e 2 -f 2 --native-frag --reverse-frag)\n"
+                "   plus fake packets (--wrong-chksum --wrong-seq).\n\n");
                 puts("LEGACY modesets:\n"
                 " -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)\n"
                 " -2          -p -r -s -f 2 -k 2 -n -e 40 (better speed for HTTPS yet still compatible)\n"
@@ -1050,6 +1041,48 @@ int main(int argc, char *argv[]) {
                 exit(ERROR_DEFAULT);
         }
     }
+
+    /* DiscordDirect safety rules:
+     * - a hostlist is mandatory; unmatched connections are never modified
+     * - options that act on all traffic or cannot be tied to a hostname are
+     *   rejected in this build
+     */
+    if (do_block_quic) {
+        puts("ERROR: QUIC/HTTP3 blocking is disabled in DiscordDirect.\n"
+             "QUIC packets do not contain readable TLS SNI without decryption, so they\n"
+             "cannot be limited to Discord hosts safely and are left untouched.");
+        exit(ERROR_DEFAULT);
+    }
+    if (do_passivedpi) {
+        puts("ERROR: Passive DPI blocking is disabled in DiscordDirect because it drops\n"
+             "packets without a hostname match and would affect all connections.");
+        exit(ERROR_DEFAULT);
+    }
+    if (do_dnsv4_redirect || do_dnsv6_redirect) {
+        puts("ERROR: DNS redirection is disabled in DiscordDirect.\n"
+             "DiscordDirect does not change DNS or any global network settings.");
+        exit(ERROR_DEFAULT);
+    }
+    if (do_allow_no_sni) {
+        puts("ERROR: --allow-no-sni is disabled in DiscordDirect.\n"
+             "Connections without a visible matching SNI are never modified.");
+        exit(ERROR_DEFAULT);
+    }
+
+    if (!blacklist_loaded) {
+        char hostlist_path[MAX_PATH + 64];
+        if (!get_default_hostlist_path(hostlist_path, sizeof(hostlist_path))) {
+            puts("ERROR: Cannot resolve the path of discord-hosts.txt next to DiscordDirect.exe.");
+            exit(ERROR_BLACKLIST_LOAD);
+        }
+        if (!blackwhitelist_load_list(hostlist_path)) {
+            printf("ERROR: Cannot load Discord hostlist: %s\n", hostlist_path);
+            exit(ERROR_BLACKLIST_LOAD);
+        }
+        blacklist_loaded = 1;
+    }
+    do_blacklist = 1;
+    do_allow_no_sni = 0;
 
     if (!http_fragment_size)
         http_fragment_size = 2;
@@ -1130,34 +1163,16 @@ int main(int argc, char *argv[]) {
     if (max_payload_size)
         add_maxpayloadsize_str(max_payload_size);
     finalize_filter_strings();
+    printf("Hostlist entries: %u (hostlist-only mode)\n", blackwhitelist_count());
     puts("\nOpening filter");
     filter_num = 0;
 
-    if (do_passivedpi) {
-        /* IPv4 only filter for inbound RST packets with ID [0x0; 0xF] */
-        filters[filter_num] = init(
-            filter_passive_string,
-            WINDIVERT_FLAG_DROP);
-        if (filters[filter_num] == NULL)
-            die();
-        filter_num++;
-    }
-
-    if (do_block_quic) {
-        filters[filter_num] = init(
-            FILTER_PASSIVE_BLOCK_QUIC,
-            WINDIVERT_FLAG_DROP);
-        if (filters[filter_num] == NULL)
-            die();
-        filter_num++;
-    }
-
-    /* 
-     * IPv4 & IPv6 filter for inbound HTTP redirection packets and
-     * active DPI circumvention
+    /*
+     * DiscordDirect uses a dedicated narrow filter:
+     * only outbound TCP TLS ClientHello / HTTP request packets on ports 443/80.
+     * No inbound packets, UDP/QUIC packets or global DROP filters are registered.
      */
-    filters[filter_num] = init(filter_string, 0);
-
+    filters[filter_num] = init(FILTER_DISCORD_DIRECT, 0);
     w_filter = filters[filter_num];
     filter_num++;
 
@@ -1169,7 +1184,7 @@ int main(int argc, char *argv[]) {
         printf("Debug Exit\n");
         exit(EXIT_SUCCESS);
     }
-    printf("Filter activated, GoodbyeDPI is now running!\n");
+    printf("Filter activated, DiscordDirect is now running!\n");
     signal(SIGINT, sigint_handler);
 
     while (1) {
@@ -1229,8 +1244,9 @@ int main(int argc, char *argv[]) {
                 if (!addr.Outbound && packet_dataLen > 16) {
                     /* If INBOUND packet with DATA (tcp.Ack) */
 
-                    /* Drop packets from filter with HTTP 30x Redirect */
-                    if (do_passivedpi && is_passivedpi_redirect(packet_data, packet_dataLen)) {
+                    /* Drop packets from filter with HTTP 30x Redirect.
+                     * Disabled in hostlist mode: this check cannot identify a hostname. */
+                    if (do_passivedpi && !do_blacklist && is_passivedpi_redirect(packet_data, packet_dataLen)) {
                         if (packet_v4) {
                             //printf("Dropping HTTP Redirect packet!\n");
                             should_reinject = 0;
@@ -1247,50 +1263,45 @@ int main(int argc, char *argv[]) {
                         }
                     }
                 }
-                /* Handle OUTBOUND packet on port 443, search for something that resembles
-                 * TLS handshake, send fake request.
+                /* Handle OUTBOUND TLS ClientHello packets on port 443.
+                 * SNI is extracted with a bounds-checked parser. Only connections
+                 * whose visible SNI matches the hostlist get any manipulation.
                  */
                 else if (addr.Outbound &&
-                        ((do_fragment_https ? packet_dataLen == https_fragment_size : 0) ||
-                         packet_dataLen > 16) &&
                          ppTcpHdr->DstPort != htons(80) &&
-                         (do_fake_packet || do_native_frag)
-                        )
+                         (do_fake_packet || do_native_frag) &&
+                         packet_dataLen >= 2 &&
+                         ((const unsigned char *)packet_data)[0] == 0x16 &&
+                         ((const unsigned char *)packet_data)[1] == 0x03)
                 {
-                    /**
-                     * In case of Window Size fragmentation=2, we'll receive only 2 byte packet.
-                     * But if the packet is more than 2 bytes, check ClientHello byte.
-                    */
-                    if ((packet_dataLen == 2 && memcmp(packet_data, "\x16\x03", 2) == 0) ||
-                        (packet_dataLen >= 3 && ( memcmp(packet_data, "\x16\x03\x01", 3) == 0 || memcmp(packet_data, "\x16\x03\x03", 3) == 0 )))
+                    sni_ok = tls_extract_sni(packet_data, packet_dataLen,
+                                             &host_addr, &host_len);
+                    if (sni_ok && blackwhitelist_check_hostname(host_addr, host_len))
                     {
-                        if (do_blacklist || do_fragment_by_sni) {
-                            sni_ok = extract_sni(packet_data, packet_dataLen,
-                                        &host_addr, &host_len);
-                        }
-                        if (
-                             (do_blacklist && sni_ok &&
-                              blackwhitelist_check_hostname(host_addr, host_len)
-                             ) ||
-                             (do_blacklist && !sni_ok && do_allow_no_sni) ||
-                             (!do_blacklist)
-                           )
-                        {
+                        dd_log("MATCH tls host=%.*s action=%s%s",
+                               (int)host_len, host_addr,
+                               do_fake_packet ? "fake+" : "",
+                               do_native_frag ? "split" : "none");
 #ifdef DEBUG
-                            char lsni[HOST_MAXLEN + 1] = {0};
-                            extract_sni(packet_data, packet_dataLen,
-                                        &host_addr, &host_len);
-                            memcpy(lsni, host_addr, host_len);
-                            printf("Blocked HTTPS website SNI: %s\n", lsni);
+                        char lsni[HOST_MAXLEN + 1] = {0};
+                        memcpy(lsni, host_addr, host_len);
+                        printf("Matched HTTPS SNI: %s\n", lsni);
 #endif
-                            if (do_fake_packet) {
-                                TCP_HANDLE_OUTGOING_FAKE_PACKET(send_fake_https_request);
-                            }
-                            if (do_native_frag) {
-                                // Signal for native fragmentation code handler
-                                should_recalc_checksum = 1;
-                            }
+                        if (do_fake_packet) {
+                            TCP_HANDLE_OUTGOING_FAKE_PACKET(send_fake_https_request);
                         }
+                        if (do_native_frag) {
+                            // Signal for native fragmentation code handler
+                            should_recalc_checksum = 1;
+                        }
+                    }
+                    else
+                    {
+                        if (sni_ok)
+                            dd_log("PASS tls host=%.*s reason=not-in-hostlist",
+                                   (int)host_len, host_addr);
+                        else
+                            dd_log("PASS tls reason=no-visible-sni");
                     }
                 }
                 /* Handle OUTBOUND packet on port 80, search for Host header */
@@ -1305,18 +1316,23 @@ int main(int argc, char *argv[]) {
                         do_fake_packet))
                 {
 
-                    /* Find Host header */
+                    /* Find Host header. Manipulation is applied only when the
+                     * Host value matches the hostlist. */
                     if (find_header_and_get_info(packet_data, packet_dataLen,
                         http_host_find, &hdr_name_addr, &hdr_value_addr, &hdr_value_len) &&
                         hdr_value_len > 0 && hdr_value_len <= HOST_MAXLEN &&
-                        (do_blacklist ? blackwhitelist_check_hostname(hdr_value_addr, hdr_value_len) : 1))
+                        blackwhitelist_check_hostname(hdr_value_addr, hdr_value_len))
                     {
                         host_addr = hdr_value_addr;
                         host_len = hdr_value_len;
+                        dd_log("MATCH http host=%.*s action=%s%s",
+                               (int)host_len, host_addr,
+                               do_fake_packet ? "fake+" : "",
+                               do_native_frag ? "split" : "none");
 #ifdef DEBUG
                         char lhost[HOST_MAXLEN + 1] = {0};
                         memcpy(lhost, host_addr, host_len);
-                        printf("Blocked HTTP website Host: %s\n", lhost);
+                        printf("Matched HTTP Host: %s\n", lhost);
 #endif
 
                         if (do_native_frag) {
@@ -1403,6 +1419,12 @@ int main(int argc, char *argv[]) {
                             } /* if (find_header_and_get_info http_useragent) */
                         } /* else if (do_host_removespace) */
                     } /* if (find_header_and_get_info http_host) */
+                    else if (find_header_and_get_info(packet_data, packet_dataLen,
+                                 http_host_find, &hdr_name_addr, &hdr_value_addr, &hdr_value_len) &&
+                             hdr_value_len > 0) {
+                        dd_log("PASS http host=%.*s reason=not-in-hostlist",
+                               (int)hdr_value_len, hdr_value_addr);
+                    }
                 } /* Handle OUTBOUND packet with data */
 
                 /*
@@ -1418,7 +1440,7 @@ int main(int argc, char *argv[]) {
                     }
                     else if (do_fragment_https && ppTcpHdr->DstPort != htons(80)) {
                         if (do_fragment_by_sni && sni_ok) {
-                            current_fragment_size = (void*)host_addr - packet_data;
+                            current_fragment_size = (unsigned int)((const char *)host_addr - (const char *)packet_data);
                         } else {
                             current_fragment_size = https_fragment_size;
                         }
@@ -1465,7 +1487,7 @@ int main(int argc, char *argv[]) {
                         }
                     }
 
-                    if (!do_native_frag) {
+                    if (!do_native_frag && !do_blacklist) {
                         if (do_fragment_http && ppTcpHdr->SrcPort == htons(80)) {
                             change_window_size(ppTcpHdr, http_fragment_size);
                             should_recalc_checksum = 1;

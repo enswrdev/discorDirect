@@ -1,0 +1,36 @@
+# DiscordDirect hostlist
+#
+# Kural: Bir satımda yazılan alan adı, kendisi ve tüm alt alan adlarıyla eşleşir.
+# Örnek: "discord.com" -> "discord.com" ve "api.discord.com" ile eşleşir.
+# "notdiscord.com" veya "discord.com.example.com" ile eşleşmez.
+#
+# Bu dosyaya ortak altyapı alan adları (cloudflare.com, googleapis.com,
+# amazonaws.com gibi) EKLENMEMELİDİR. Aksi halde diğer uygulamaların trafiği
+# de DiscordDirect işlemlerinden geçer.
+
+# Ana Discord alan adları (API, gateway, güncellemeler, web ve alt alan adları)
+discord.com
+
+# Davet bağlantıları ve gateway.discord.gg dahil
+discord.gg
+
+# Eski ana alan adı ve cdn.discordapp.com / images-ext-*.discordapp.com dahil
+discordapp.com
+
+# media.discordapp.net, images-ext-*.discordapp.net ve güncelleme dağıtım hostları
+discordapp.net
+
+# Ses bağlantısı uç noktaları (TLS/WebSocket alt alan adları)
+discord.media
+
+# Discord Activities (gömülü etkinlikler) proxy alan adı: <id>.discordsays.com
+discordsays.com
+
+# Discord dosya yükleme kovası. Yalnızca bu belirli host yazılır;
+# storage.googleapis.com veya googleapis.com gibi ortak alan adları yazılmaz.
+discord-attachments-uploads-prd.storage.googleapis.com
+
+# Not: Aşağıdaki alan adları bilinçli olarak eklenmemiştir:
+#   discordstatus.com  -> yalnızca durum sayfası, uygulama bağlantısı için gerekli değil
+#   discord.gift / discord.new -> kullanıcıya yönelik bağlantı kısayolları
+#   discordcdn.com     -> güncel istemci tarafından kullanıldığı doğrulanamadı

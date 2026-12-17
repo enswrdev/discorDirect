@@ -1,0 +1,8 @@
+src/*.o
+src/utils/*.o
+src/DiscordDirect.exe
+src/goodbyedpi.exe
+*.log
+release/
+dist/
+build/
