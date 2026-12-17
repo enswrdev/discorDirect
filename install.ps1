@@ -10,12 +10,40 @@ $ScriptUrl = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
 $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 $ServiceName = 'DiscordDirect'
 $InstallDir = Join-Path $env:ProgramFiles 'DiscordDirect'
-$RequiredFiles = @('DiscordDirect.exe', 'WinDivert.dll', 'WinDivert64.sys', 'discord-hosts.txt', 'LICENSE', 'VERSION.txt')
+$RequiredFiles = @('DiscordDirect.exe', 'WinDivert.dll', 'WinDivert64.sys', 'discord-hosts.txt', 'LICENSE', 'VERSION.txt', 'bin/discordirect.cmd')
 
 function Test-IsAdmin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($id)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Add-InstallDirToMachinePath {
+    param([string]$Dir)
+    $entry = $Dir.TrimEnd('\')
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    if ($null -eq $machinePath) { $machinePath = '' }
+    $machinePath = $machinePath.TrimEnd(';')
+    $found = $false
+    foreach ($part in ($machinePath -split ';')) {
+        $candidate = $part.Trim().Trim('"').TrimEnd('\')
+        if ($candidate -ieq $entry) { $found = $true; break }
+    }
+    if (-not $found) {
+        $newPath = if ($machinePath.Length -gt 0) { "$machinePath;$entry" } else { $entry }
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'Machine')
+        Write-Host 'DiscordDirect klasoru sistem PATH ortamina eklendi.'
+    }
+    # Tell Explorer and new shells that the environment changed (best effort).
+    try {
+        $sig = '[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+        if (-not ('DiscordDirect.NativeMethods' -as [type])) {
+            Add-Type -Namespace DiscordDirect -Name NativeMethods -MemberDefinition $sig -ErrorAction Stop
+        }
+        $result = [UIntPtr]::Zero
+        [DiscordDirect.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
+    }
+    catch { }
 }
 
 # Only the installation needs administrator rights. Self-elevate once via UAC.
@@ -157,6 +185,10 @@ try {
     foreach ($name in $RequiredFiles) {
         $source = Join-Path $extractDir $name
         $target = Join-Path $InstallDir $name
+        $targetDir = Split-Path -Parent $target
+        if (-not (Test-Path -LiteralPath $targetDir)) {
+            New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+        }
         $copied = $false
         for ($i = 0; $i -lt 10; $i++) {
             try {
@@ -194,10 +226,14 @@ try {
     try { $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) }
     catch { throw 'DiscordDirect servisi baslatilamadi. Olay Gunlugu (Event Viewer) kayitlarini kontrol edin.' }
 
+    Add-InstallDirToMachinePath -Dir (Join-Path $InstallDir 'bin')
+
     Write-Host ''
     Write-Host "DiscordDirect $versionText kuruldu ve calisiyor." -ForegroundColor Green
     Write-Host "Kurulum klasoru: $InstallDir"
     Write-Host 'Discord uygulamasini normal kisayolundan acabilirsiniz. Ekstra pencere acilmaz.'
+    Write-Host 'Yeni bir terminalde discordirect update / test / status komutlarini kullanabilirsiniz.'
+    Write-Host "Komut klasoru PATH ortamina eklendi: $(Join-Path $InstallDir 'bin')"
     Write-Host "Kaldirmak icin: irm https://raw.githubusercontent.com/$Repo/main/uninstall.ps1 | iex"
 }
 catch {

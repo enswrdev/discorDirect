@@ -70,11 +70,12 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf release dist
-          mkdir -p release dist
+          mkdir -p release dist/bin
           cp src/DiscordDirect.exe dist/
           cp ${{ env.WINDIVERT_BASENAME }}/x64/WinDivert.dll dist/
           cp ${{ env.WINDIVERT_BASENAME }}/x64/WinDivert64.sys dist/
           cp discord-hosts.txt LICENSE dist/
+          cp discordirect.cmd dist/bin/
 
           VERSION=$(tr -d '\r\n' < VERSION)
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
@@ -87,8 +88,8 @@ jobs:
             echo "Build date $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > dist/VERSION.txt
 
-          (cd dist && sha256sum DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt) > release/SHA256SUMS.txt
-          (cd dist && zip -q -9 -r ../release/DiscordDirect-win64.zip DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt)
+          (cd dist && sha256sum DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt bin/discordirect.cmd) > release/SHA256SUMS.txt
+          (cd dist && zip -q -9 -r ../release/DiscordDirect-win64.zip DiscordDirect.exe WinDivert.dll WinDivert64.sys discord-hosts.txt LICENSE VERSION.txt bin)
           (cd release && sha256sum DiscordDirect-win64.zip) >> release/SHA256SUMS.txt
 
           cp dist/VERSION.txt release/VERSION.txt
@@ -143,4 +144,8 @@ jobs:
           & .\release-test\test_filter.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\release\extracted\DiscordDirect.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\release\extracted\DiscordDirect.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\release\extracted\DiscordDirect.exe help | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

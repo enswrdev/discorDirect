@@ -1,118 +1,144 @@
+[TR](README.tr.md) | **EN**
+
 # DiscordDirect
 
-Windows üzerinde yalnızca Discord bağlantılarına DPI atlatma işlemleri uygulayan, arka planda servis olarak çalışan GoodbyeDPI tabanlı özel bir sürüm.
+A custom GoodbyeDPI-based Windows service that applies DPI circumvention only to Discord connections and runs in the background.
 
-- Normal Discord kısayolunuzu kullanırsınız; ayrıca bir uygulama başlatmanız veya konsol açmanız gerekmez.
-- Yönetici yetkisi yalnızca kurulum ve kaldırma sırasında istenir.
-- DNS ayarları, VPN, proxy, firewall veya diğer ağ ayarları değiştirilmez.
-- Discord dışındaki trafik (YouTube, Chrome, Steam, Windows Update, diğer uygulamalar) değiştirilmeden geçirilir.
+- Use your normal Discord shortcut; you do not need to start another app or open a console.
+- Administrator rights are requested only during installation, removal, and updates.
+- DNS settings, VPN, proxy, firewall, and other network settings are not changed.
+- Non-Discord traffic (YouTube, Chrome, Steam, Windows Update, other applications) passes through unchanged.
 
-## Kurulum
+## Installation
 
-PowerShell penceresinde tek komut:
+One command in a PowerShell window:
 
 ```powershell
 irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/install.ps1 | iex
 ```
 
-Kurulum betiği:
+The installer:
 
-1. Windows sürümünü (Windows 10 1809+ / Windows 11, x64) kontrol eder.
-2. Yönetici yetkisi yoksa UAC ile kendini yükseltir.
-3. GitHub Releases üzerinden en son kararlı sürümü indirir.
-4. Arşivin ve içindeki tüm dosyaların SHA-256 değerlerini `SHA256SUMS.txt` ile doğrular.
-5. Dosyaları `%ProgramFiles%\DiscordDirect` klasörüne kurar.
-6. `DiscordDirect` Windows servisini otomatik başlangıçlı olarak kaydeder ve başlatır.
+1. Checks the Windows version (Windows 10 1809+ / Windows 11, x64).
+2. Elevates itself with UAC if administrator rights are missing.
+3. Downloads the latest stable release from GitHub Releases.
+4. Verifies the SHA-256 hashes of the archive and every file inside it with `SHA256SUMS.txt`.
+5. Installs the files to `%ProgramFiles%\DiscordDirect`.
+6. Registers and starts the `DiscordDirect` Windows service with automatic startup.
+7. Adds `%ProgramFiles%\DiscordDirect\bin` to the system `PATH` so the `discordirect` command is available in new terminals.
 
-Kurulum tekrar çalıştırıldığında mevcut servisi durdurup dosyaları günceller.
+Running the installer again stops the existing service and updates the files.
 
-## Kaldırma
+## Removal
 
 ```powershell
 irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/uninstall.ps1 | iex
 ```
 
-Kaldırma betiği yalnızca `DiscordDirect` servisini ve `%ProgramFiles%\DiscordDirect` klasörünü siler. Diğer GoodbyeDPI kurulumlarına, WinDivert sürücüsüne ve Windows ağ/DNS ayarlarına dokunmaz.
+The uninstaller removes only the `DiscordDirect` service, the `%ProgramFiles%\DiscordDirect` folder, and its own `PATH` entry (`%ProgramFiles%\DiscordDirect\bin`). It does not touch other GoodbyeDPI installations, the WinDivert driver, or Windows network/DNS settings.
 
-## Nasıl çalışır?
+## Updating and commands
 
-DiscordDirect, GoodbyeDPI-Turkey 0.2.3rc3 kaynak kodunu temel alır ve WinDivert üzerinden çalışır.
+After installation, open a new terminal so it receives the updated `PATH`, then use:
 
-### Trafik izolasyonu
+```powershell
+discordirect update    # check GitHub Releases and install the latest stable version
+discordirect test      # test service, hostlist, WinDivert files, and HTTPS connectivity
+discordirect status    # show service, hostlist, and file status
+discordirect version   # print version information
+discordirect help      # show command help
+```
 
-WinDivert filtresi yalnızca şu paketleri yakalar:
+- `discordirect update` compares the installed version (`%ProgramFiles%\DiscordDirect\VERSION.txt`) with the latest stable GitHub release. If a newer version exists, it runs the installer flow, which verifies SHA-256 checksums and restarts the service. It asks for administrator rights through UAC only when an update is needed. If you are already up to date, it prints the installed version and exits.
+- `discordirect test` checks that the `DiscordDirect` service is running, the hostlist loads, `WinDivert.dll` and `WinDivert64.sys` exist, and HTTPS requests to `https://discord.com/` and `https://www.youtube.com/` succeed. It does not change traffic and does not replace a full Discord login test.
+- `discordirect status` prints version, service, hostlist, and file information. It exits with code 0 only when the service is running. `discordirect test` exits with code 0 only when all checks pass.
+- If your current terminal does not recognize `discordirect`, open a new terminal. Already open terminals do not receive `PATH` changes.
 
-- Giden TCP port 443 paketleri: içeriği TLS handshake kaydı ile başlayanlar (`0x16 0x03`, yani TLS ClientHello).
-- Giden TCP port 80 paketleri: içeriği HTTP metodu ile başlayanlar (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`).
+You can also call the binary directly:
 
-Gelen paketler, UDP/QUIC paketleri, büyük veri paketleri ve diğer portlar hiç yakalanmaz.
+```powershell
+& "C:\Program Files\DiscordDirect\DiscordDirect.exe" update
+```
 
-Yakalanan bir paket için:
+## How it works
 
-1. TLS ise `ClientHello` içindeki görünür SNI alanı sınır kontrollü bir ayrıştırıcı ile okunur (`src/tls_sni.c`).
-2. HTTP ise `Host` başlığı okunur.
-3. Alan adı `discord-hosts.txt` listesiyle karşılaştırılır. Eşleşme büyük/küçük harfe duyarsızdır, port ve sondaki nokta normalize edilir; alt alan adları da eşleşir. Eşleşme yalnızca nokta sınırında yapılır: `discord.com` girdisi `cdn.discord.com` ile eşleşir, `notdiscord.com` veya `discord.com.evil.com` ile eşleşmez.
+DiscordDirect is based on the GoodbyeDPI-Turkey 0.2.3rc3 source code and runs through WinDivert.
 
-**Eşleşme varsa** Discord bağlantısına şu işlemler uygulanır:
+### Traffic isolation
 
-- TCP ClientHello/HTTP isteği 2 baytlık parçalara ayrılarak ters sırada gönderilir (native fragmentation + reverse fragmentation).
-- TTL değeri 5 olan sahte paketler gönderilir (GoodbyeDPI Fake Request Mode; GoodbyeDPI-Turkey'in önerdiği `-5 --set-ttl 5` ayarına karşılık gelir). TTL yalnızca eşleşen bağlantılarda kullanılır.
+The WinDivert filter captures only these packets:
 
-**Eşleşme yoksa** veya SNI/Host okunamıyorsa paket hiçbir değişiklik yapılmadan ve checksum yeniden hesaplanmadan geri gönderilir.
+- Outbound TCP port 443 packets whose payload starts with a TLS handshake record (`0x16 0x03`, a TLS ClientHello).
+- Outbound TCP port 80 packets whose payload starts with an HTTP method (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`).
 
-### Devre dışı bırakılan global GoodbyeDPI davranışları
+Inbound packets, UDP/QUIC packets, large data packets, and other ports are never captured.
 
-GoodbyeDPI'nin bazı işlemleri tüm bağlantılara uygulanır. DiscordDirect bunları bilerek devre dışı bırakır ve ilgili komut satırı seçeneklerini reddeder:
+For a captured packet:
 
-| GoodbyeDPI özelliği | Neden kullanılmıyor? |
+1. For TLS, the visible SNI field in `ClientHello` is read with a bounds-checked parser (`src/tls_sni.c`).
+2. For HTTP, the `Host` header is read.
+3. The domain name is compared with the `discord-hosts.txt` list. Matching is case-insensitive; the port and a trailing dot are normalized; subdomains match as well. Matching happens only on label boundaries: `discord.com` matches `cdn.discord.com`, but not `notdiscord.com` or `discord.com.evil.com`.
+
+**If there is a match**, these operations are applied to the Discord connection:
+
+- The TCP ClientHello/HTTP request is split into 2-byte fragments and sent in reverse order (native fragmentation + reverse fragmentation).
+- Fake packets with TTL 5 are sent (GoodbyeDPI Fake Request Mode; equivalent to the `-5 --set-ttl 5` setting recommended by GoodbyeDPI-Turkey). This TTL is used only on matched connections.
+
+**If there is no match** or the SNI/Host cannot be read, the packet is reinjected without any change, and without recalculating checksums.
+
+### Disabled global GoodbyeDPI behavior
+
+Some GoodbyeDPI operations apply to all connections. DiscordDirect intentionally disables them and rejects their command-line options:
+
+| GoodbyeDPI feature | Why it is not used |
 | --- | --- |
-| `-q` / QUIC engelleme | UDP 443 üzerindeki tüm QUIC trafiğini hostlist'ten bağımsız olarak düşürür. |
-| `-p` / pasif DPI engelleme | Gelen RST/HTTP yönlendirme paketlerini hostname eşleşmesi olmadan düşürür. |
-| SYN+ACK pencere boyutu küçültme | Hostname bilgisi TCP el sıkışmasında henüz yoktur; tüm port 80/443 bağlantılarını etkiler. |
-| `--dns-addr`, `--dnsv6-addr` | DNS'i küresel olarak yönlendirir. |
-| `--allow-no-sni` | SNI tespit edilemeyen bağlantıları Discord sayar. |
+| `-q` / QUIC blocking | Drops all QUIC traffic on UDP 443 regardless of the hostlist. |
+| `-p` / passive DPI blocking | Drops inbound RST/HTTP redirect packets without a hostname match and would affect all connections. |
+| SYN+ACK window size reduction | No hostname is known during the TCP handshake; it affects all port 80/443 connections. |
+| `--dns-addr`, `--dnsv6-addr` | Redirects DNS globally. |
+| `--allow-no-sni` | Treats connections without a detected SNI as Discord. |
 
-Ayrıca DiscordDirect süreç (process) izleme, DLL enjeksiyonu, firewall kuralı, VPN veya proxy kullanmaz. Yalnızca alan adı/hostlist tabanlı WinDivert filtresi kullanır.
+DiscordDirect also does not use process monitoring, DLL injection, firewall rules, VPN, or a proxy. It uses only a domain/hostlist-based WinDivert filter.
 
-### Protokol desteği ve sınırlamalar
+### Protocol support and limitations
 
-- **HTTP / HTTPS / TLS SNI / TCP:** Desteklenir. Hostlist eşleşmesi SNI veya Host başlığından yapılır.
-- **UDP / Ses trafiği:** Discord ses akışı UDP üzerinden IP/port ile gider; UDP paketinde hostname yoktur. Bu trafik DiscordDirect tarafından değiştirilmez. Ses sinyalleşmesi (WebSocket/TLS, `*.discord.media`) desteklenen TLS yolundan geçer.
-- **QUIC / HTTP/3:** QUIC Initial paketinin TLS ClientHello kısmı şifrelidir (anahtarlar açık DCID'den türetilebilir, ancak GoodbyeDPI bunu çözmez). Bu nedenle QUIC trafiği Discord olarak sınıflandırılamaz ve **hiç değiştirilmez**. Discord masaüstü uygulaması API, gateway ve medya bağlantılarını TCP/TLS üzerinden kullandığında bu filtre kapsamındadır.
-- **ECH:** Gerçek sunucu adı şifreli olduğunda yalnızca görünen dış SNI kullanılabilir. Görünür SNI Discord listesiyle eşleşmiyorsa veya SNI yoksa bağlantıya hiç müdahale edilmez.
+- **HTTP / HTTPS / TLS SNI / TCP:** Supported. Hostlist matching uses SNI or the Host header.
+- **UDP / Voice traffic:** Discord voice streams use UDP with IP/port, and UDP packets have no hostname. This traffic is not changed by DiscordDirect. Voice signaling (WebSocket/TLS, `*.discord.media`) uses the supported TLS path.
+- **QUIC / HTTP/3:** The TLS ClientHello part of a QUIC Initial packet is encrypted (keys can be derived from the plaintext DCID, but GoodbyeDPI does not decrypt it). Therefore QUIC traffic cannot be classified as Discord and is **never changed**. When the Discord desktop app uses TCP/TLS for API, gateway, and media connections, those connections are covered by this filter.
+- **ECH:** When the real server name is encrypted, only the visible outer SNI can be used. If the visible SNI does not match the Discord list or is missing, the connection is never touched.
 
 ## Hostlist
 
-`discord-hosts.txt` DiscordDirect ile birlikte kurulur. Bir satırdaki alan adı kendisi ve tüm alt alan adlarıyla eşleşir. Boş satırlar ve `#` ile başlayan yorumlar yok sayılır.
+`discord-hosts.txt` is installed with DiscordDirect. A domain on a line matches itself and all its subdomains. Empty lines and comments starting with `#` are ignored.
 
-Listede yalnızca Discord'a ait doğrulanmış alan adları bulunur:
+The list contains only verified Discord domains:
 
 - `discord.com`, `discord.gg`, `discordapp.com`, `discordapp.net`, `discord.media`, `discordsays.com`
-- `discord-attachments-uploads-prd.storage.googleapis.com` (yalnızca bu belirli yükleme host'u; `googleapis.com` gibi ortak alan adları listeye eklenmez)
+- `discord-attachments-uploads-prd.storage.googleapis.com` (only this specific upload host; shared domains such as `googleapis.com` are not added)
 
-`cloudflare.com`, `googleapis.com`, `amazonaws.com` gibi ortak altyapı alan adları bilinçli olarak listeye eklenmemiştir.
+Shared infrastructure domains such as `cloudflare.com`, `googleapis.com`, and `amazonaws.com` are intentionally not in the list.
 
-Kurulum sonrası liste `%ProgramFiles%\DiscordDirect\discord-hosts.txt` dosyasındadır.
+After installation, the list is at `%ProgramFiles%\DiscordDirect\discord-hosts.txt`.
 
-## Tanılama ve günlük kaydı
+## Diagnostics and logging
 
-Varsayılan olarak hiçbir günlük dosyası yazılmaz. Test veya sorun giderme için paket kararlarını kaydetmek üzere:
+No log file is written by default. To log packet decisions for testing or troubleshooting:
 
 ```powershell
 & "C:\Program Files\DiscordDirect\DiscordDirect.exe" --log "$env:TEMP\discorddirect.log"
 ```
 
-Bu komut yönetici PowerShell gerektirir ve servis çalışırken aynı anda ikinci bir WinDivert örneği açar. Günlük satırları `MATCH tls host=discord.com ...` veya `PASS tls host=www.youtube.com reason=not-in-hostlist` biçimindedir.
+This command requires an administrator PowerShell and opens a second WinDivert instance while the service is running. Log lines look like `MATCH tls host=discord.com ...` or `PASS tls host=www.youtube.com reason=not-in-hostlist`.
 
-Sürüm bilgisi:
+Version information:
 
 ```powershell
 & "C:\Program Files\DiscordDirect\DiscordDirect.exe" --version
 ```
 
-## Kaynaktan derleme
+## Building from source
 
-Gereksinimler: MinGW-w64 (x86_64) ve WinDivert 2.2.0-D.
+Requirements: MinGW-w64 (x86_64) and WinDivert 2.2.0-D.
 
 ```bash
 make -C src CPREFIX=x86_64-w64-mingw32- BIT64=1 \
@@ -120,9 +146,9 @@ make -C src CPREFIX=x86_64-w64-mingw32- BIT64=1 \
   WINDIVERTLIBS=../WinDivert-2.2.0-D/x64 -j4
 ```
 
-Çıktı: `src/DiscordDirect.exe`. Yanında `WinDivert.dll`, `WinDivert64.sys` ve `discord-hosts.txt` bulunmalıdır.
+Output: `src/DiscordDirect.exe`. `WinDivert.dll`, `WinDivert64.sys`, and `discord-hosts.txt` must be next to it.
 
-Birim testleri (Linux/macOS/Windows üzerinde herhangi bir C99 derleyici ile):
+Unit tests (with any C99 compiler on Linux/macOS/Windows):
 
 ```bash
 bash tests/run_tests.sh
@@ -130,15 +156,16 @@ bash tests/run_tests.sh
 
 GitHub Actions (`Build and Test DiscordDirect`):
 
-- Hostlist ve TLS SNI/ECH izolasyon birim testlerini çalıştırır.
-- Windows x64 için `DiscordDirect.exe` derler.
-- Gerçek WinDivert DLL'i ile filtre ifadesinin derlendiğini Windows üzerinde doğrular.
-- `v*` etiketi ile push edildiğinde GitHub Release oluşturur: `DiscordDirect-win64.zip`, `SHA256SUMS.txt`, `VERSION.txt`, `discord-hosts.txt`.
+- Runs hostlist and TLS SNI/ECH isolation unit tests.
+- Builds `DiscordDirect.exe` for Windows x64.
+- Verifies on Windows that the filter expression compiles with the real WinDivert DLL.
+- Runs CLI checks (`--version`, `version`, `help`).
+- When pushed with a `v*` tag, creates a GitHub Release: `DiscordDirect-win64.zip`, `SHA256SUMS.txt`, `VERSION.txt`, `discord-hosts.txt`.
 
-## Test kapsamı hakkında not
+## Note on test coverage
 
-Otomatik testler hostlist eşleşme kurallarını, TLS SNI ayrıştırmayı, ECH/SNI olmayan durumların atlanmasını ve WinDivert filtre ifadesinin derlenmesini doğrular. Canlı ağ testi yapılan bir ISS ortamında `discord.com` eşleşirken `youtube.com`, Cloudflare ve Google bağlantılarının değiştirilmediği paket günlüğünde doğrulanmıştır. Farklı ISS'lerin DPI davranışı değişebilir; Superonline gibi bazı ağlarda farklı TTL değeri gerekebilir (`--set-ttl 3` gibi). Discord uygulamasının uçtan uca oturum açma testi hedef ağda ayrıca denenmelidir.
+The automated tests verify hostlist matching rules, TLS SNI parsing, skipping ECH/missing-SNI cases, and compilation of the WinDivert filter expression. In live network tests on one ISP environment, `discord.com` matched while `youtube.com`, Cloudflare, and Google connections were verified in the packet log as unchanged. DPI behavior can differ between ISPs; some networks such as Superonline may need a different TTL value (`--set-ttl 3`, for example). End-to-end Discord app login must be tested separately on the target network.
 
-## Lisans ve kaynak
+## License and source
 
-Bu proje [GoodbyeDPI-Turkey](https://github.com/cagritaskn/GoodbyeDPI-Turkey) 0.2.3rc3 sürümünü temel alır; o proje de [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI) projesine dayanır. Orijinal lisans ve telif bildirimleri `LICENSE` dosyasında korunmuştur. Ayrıntılar için `LICENSE` ve `docs/Upstream-README.md` dosyalarına bakın.
+This project is based on [GoodbyeDPI-Turkey](https://github.com/cagritaskn/GoodbyeDPI-Turkey) 0.2.3rc3, which in turn is based on [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI). The original license and copyright notices are preserved in `LICENSE`. See `LICENSE` and `docs/Upstream-README.md` for details.
