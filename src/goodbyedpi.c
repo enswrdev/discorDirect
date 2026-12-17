@@ -637,8 +637,9 @@ int main(int argc, char *argv[]) {
     http_fragment_size = https_fragment_size = 2;
     do_fragment_http_persistent = do_fragment_http_persistent_nowait = 1;
     do_fake_packet = 1;
-    do_wrong_chksum = 1;
-    do_wrong_seq = 1;
+    ttl_of_fake_packet = 5; /* same fixed TTL fake as GoodbyeDPI-Turkey -5 --set-ttl 5 */
+    do_wrong_chksum = 0;
+    do_wrong_seq = 0;
     max_payload_size = 1200;
 
     if (filter_string == NULL)
@@ -1023,7 +1024,7 @@ int main(int argc, char *argv[]) {
                 " - -p, -q, --dns-addr, --dnsv6-addr and --allow-no-sni are rejected because they\n"
                 "   cannot be limited to hostlist-matched connections.\n"
                 " - Default profile: TLS/HTTP splitting (-e 2 -f 2 --native-frag --reverse-frag)\n"
-                "   plus fake packets (--wrong-chksum --wrong-seq).\n\n");
+                "   plus fake packets with TTL 5 (--set-ttl 5).\n\n");
                 puts("LEGACY modesets:\n"
                 " -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)\n"
                 " -2          -p -r -s -f 2 -k 2 -n -e 40 (better speed for HTTPS yet still compatible)\n"
@@ -1066,6 +1067,12 @@ int main(int argc, char *argv[]) {
     if (do_allow_no_sni) {
         puts("ERROR: --allow-no-sni is disabled in DiscordDirect.\n"
              "Connections without a visible matching SNI are never modified.");
+        exit(ERROR_DEFAULT);
+    }
+    if (do_auto_ttl || ttl_min_nhops) {
+        puts("ERROR: --auto-ttl/--min-ttl need inbound SYN/ACK tracking, which is not\n"
+             "enabled in DiscordDirect's narrow Discord filter. Use --set-ttl <value>\n"
+             "(default: 5) or the built-in default profile.");
         exit(ERROR_DEFAULT);
     }
 

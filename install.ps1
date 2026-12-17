@@ -147,7 +147,22 @@ try {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
     foreach ($name in $RequiredFiles) {
-        Copy-Item -LiteralPath (Join-Path $extractDir $name) -Destination (Join-Path $InstallDir $name) -Force
+        $source = Join-Path $extractDir $name
+        $target = Join-Path $InstallDir $name
+        $copied = $false
+        for ($i = 0; $i -lt 10; $i++) {
+            try {
+                Copy-Item -LiteralPath $source -Destination $target -Force
+                $copied = $true
+                break
+            }
+            catch {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if (-not $copied) {
+            throw "Dosya kopyalanamadi (dosya kullanimda olabilir): $name"
+        }
     }
 
     # --- Register and start the Windows service ----------------------------
