@@ -23,12 +23,11 @@
 #include "blackwhitelist.h"
 #include "tls_sni.h"
 #include "fakepackets.h"
+#include "version.h"
+#include "cli.h"
 
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
-
-#define GOODBYEDPI_VERSION "v0.2.3rc3"
-#define DISCORDDIRECT_VERSION "1.0.0"
 
 #define die() do { sleep(20); exit(EXIT_FAILURE); } while (0)
 
@@ -171,6 +170,7 @@ static struct option long_options[] = {
     {"debug-exit",  optional_argument, 0,  'x' },
     {"log",         required_argument, 0, 1000 },
     {"version",     no_argument,       0, 1001 },
+    {"help",        no_argument,       0,  'h' },
     {0,             0,                 0,   0  }
 };
 
@@ -612,6 +612,14 @@ int main(int argc, char *argv[]) {
     SetDllDirectory("");
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
 
+    /* CLI subcommands (update, test, status, version, help) are handled
+     * before Windows service dispatch so they never touch the service. */
+    {
+        int cli_result = cli_handle_command(argc, argv);
+        if (cli_result >= 0)
+            return cli_result;
+    }
+
     if (!running_from_service) {
         running_from_service = 1;
         if (service_register(argc, argv)) {
@@ -654,7 +662,7 @@ int main(int argc, char *argv[]) {
         "Upstream: https://github.com/ValdikSS/GoodbyeDPI\n\n"
     );
 
-    while ((opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:n", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:nh", long_options, NULL)) != -1) {
         switch (opt) {
             case '1':
                 do_passivedpi = do_host = do_host_removespace \
@@ -950,6 +958,10 @@ int main(int argc, char *argv[]) {
             case 1001: // --version
                 printf("DiscordDirect " DISCORDDIRECT_VERSION
                        " (GoodbyeDPI " GOODBYEDPI_VERSION ")\n");
+                exit(EXIT_SUCCESS);
+                break;
+            case 'h': // -h / --help
+                cli_print_help();
                 exit(EXIT_SUCCESS);
                 break;
             default:

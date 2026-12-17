@@ -16,6 +16,28 @@ function Test-IsAdmin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Remove-InstallDirFromMachinePath {
+    param([string]$Dir)
+    $entry = $Dir.TrimEnd('\')
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    if ($null -eq $machinePath) { return $false }
+    $kept = @()
+    $removed = $false
+    foreach ($part in ($machinePath -split ';')) {
+        $candidate = $part.Trim().Trim('"').TrimEnd('\')
+        if ($candidate.Length -gt 0 -and $candidate -ieq $entry) {
+            $removed = $true
+        }
+        else {
+            $kept += $part
+        }
+    }
+    if ($removed) {
+        [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'Machine')
+    }
+    return $removed
+}
+
 if (-not (Test-IsAdmin)) {
     Write-Host 'DiscordDirect kaldirma islemi yonetici yetkisi gerektirir. UAC izni isteniyor...' -ForegroundColor Yellow
     $tmpScript = Join-Path ([IO.Path]::GetTempPath()) ("DiscordDirect-uninstall-" + [Guid]::NewGuid().ToString('N') + '.ps1')
@@ -67,6 +89,13 @@ try {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 300
+
+    $pathRemoved = Remove-InstallDirFromMachinePath -Dir (Join-Path $InstallDir 'bin')
+    if (Remove-InstallDirFromMachinePath -Dir $InstallDir) { $pathRemoved = $true }
+    if ($pathRemoved) {
+        $found = $true
+        Write-Host 'DiscordDirect PATH girdisi kaldirildi.'
+    }
 
     if (Test-Path -LiteralPath $InstallDir) {
         $found = $true
