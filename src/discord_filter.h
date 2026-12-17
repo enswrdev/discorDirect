@@ -60,4 +60,23 @@
          "))" \
         ") and (" DIVERT_NO_LOCALNETSv4_DST " or " DIVERT_NO_LOCALNETSv6_DST "))"
 
+/*
+ * Russia profile filters.
+ *
+ * In addition to the Discord TLS/HTTP filter, outbound UDP/53 DNS queries and
+ * replies from Yandex DNS on port 1253 are captured. The main loop redirects
+ * only queries whose QNAME matches the Discord hostlist and passes every other
+ * DNS packet through unchanged.
+ */
+#define FILTER_RUSSIA_DNS_QUERY \
+        "(outbound and !impostor and !loopback and udp and " \
+        "udp.DstPort == 53 and udp.PayloadLength >= 12)"
+#define FILTER_RUSSIA_DNS_REPLY \
+        "(inbound and !impostor and !loopback and udp and udp.SrcPort == 1253 and " \
+        "((ip and ip.SrcAddr == 77.88.8.8) or " \
+        "(ipv6 and ipv6.SrcAddr == 2a02:6b8::feed:0ff)))"
+#define FILTER_DISCORD_RUSSIA \
+        "(" FILTER_DISCORD_DIRECT ") or (" FILTER_RUSSIA_DNS_QUERY ") or (" \
+        FILTER_RUSSIA_DNS_REPLY ")"
+
 #endif

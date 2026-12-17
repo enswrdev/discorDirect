@@ -6,6 +6,7 @@ $InstallScriptUrl = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
 $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 $InstallDir = Join-Path $env:ProgramFiles 'DiscordDirect'
 $VersionFile = Join-Path $InstallDir 'VERSION.txt'
+$ModeFile = Join-Path $InstallDir 'MODE.txt'
 
 function ConvertTo-DdVersion {
     param([string]$Text)
@@ -60,10 +61,16 @@ try {
         return
     }
 
+    $isRussia = $false
+    if (Test-Path -LiteralPath $ModeFile) {
+        try { $isRussia = ((Get-Content -LiteralPath $ModeFile -TotalCount 1).Trim() -ieq 'russia') } catch { }
+    }
+
     Write-Host "Yeni surum bulundu: v$installedText -> v$latestText" -ForegroundColor Yellow
     Write-Host 'Guncelleme kuruluyor (yonetici yetkisi gerekebilir)...'
     $installScript = (Invoke-WebRequest -Uri $InstallScriptUrl -UseBasicParsing).Content
-    & ([scriptblock]::Create($installScript))
+    $installBlock = [scriptblock]::Create($installScript)
+    if ($isRussia) { & $installBlock -Russia } else { & $installBlock }
 
     $afterText = Get-InstalledVersionText
     $afterVersion = ConvertTo-DdVersion $afterText

@@ -8,6 +8,11 @@
  *   update   - run the GitHub updater script (update.ps1)
  *   help     - show command help
  */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 #include <stdio.h>
@@ -20,9 +25,10 @@
 #include "cli.h"
 
 #define DD_SERVICE_NAME L"DiscordDirect"
-#define DD_UPDATE_COMMAND \
+#define DD_PS_SCRIPT_PREFIX \
     L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command " \
-    L"\"irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/update.ps1 | iex\""
+    L"\"irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/"
+#define DD_PS_SCRIPT_SUFFIX L" | iex\""
 
 enum dd_service_state {
     DD_SVC_ERROR = 0,
@@ -179,6 +185,59 @@ static int dd_test_https(const char *label, const wchar_t *host) {
     return pass;
 }
 
+static int dd_tcp_ping(const char *host, unsigned short port, unsigned long *ms_out) {
+    WSADATA wsa;
+    struct addrinfo hints, *res = NULL, *p;
+    char portstr[8];
+    SOCKET sock = INVALID_SOCKET;
+    ULONGLONG start;
+    int ok = 0;
+
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+    ZeroMemory(&hints, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    snprintf(portstr, sizeof(portstr), "%u", (unsigned)port);
+
+    if (getaddrinfo(host, portstr, &hints, &res) == 0) {
+        for (p = res; p != NULL; p = p->ai_next) {
+            u_long nonblocking = 1;
+            sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+            if (sock == INVALID_SOCKET) continue;
+            ioctlsocket(sock, (long)FIONBIO, &nonblocking);
+            start = GetTickCount64();
+            if (connect(sock, p->ai_addr, (int)p->ai_addrlen) == 0) {
+                *ms_out = (unsigned long)(GetTickCount64() - start);
+                ok = 1;
+            } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                fd_set wfds, efds;
+                struct timeval tv;
+                FD_ZERO(&wfds);
+                FD_ZERO(&efds);
+                FD_SET(sock, &wfds);
+                FD_SET(sock, &efds);
+                tv.tv_sec = 3;
+                tv.tv_usec = 0;
+                if (select(0, NULL, &wfds, &efds, &tv) > 0 && FD_ISSET(sock, &wfds)) {
+                    int soerr = 0, optlen = (int)sizeof(soerr);
+                    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&soerr, &optlen) == 0 &&
+                        soerr == 0) {
+                        *ms_out = (unsigned long)(GetTickCount64() - start);
+                        ok = 1;
+                    }
+                }
+            }
+            closesocket(sock);
+            sock = INVALID_SOCKET;
+            if (ok) break;
+        }
+    }
+    if (res) freeaddrinfo(res);
+    WSACleanup();
+    return ok;
+}
+
 static int cli_status(void) {
     char exe_dir[MAX_PATH];
     char path[MAX_PATH + 64];
@@ -279,25 +338,47 @@ static int cli_test(void) {
     if (!dd_test_https("https://discord.com/", L"discord.com")) failures++;
     if (!dd_test_https("https://www.youtube.com/", L"www.youtube.com")) failures++;
 
+    {
+        static const char *ping_hosts[] = {
+            "discord.com", "gateway.discord.gg", "cdn.discordapp.com", "discord.media"
+        };
+        size_t pi;
+        for (pi = 0; pi < sizeof(ping_hosts) / sizeof(ping_hosts[0]); pi++) {
+            unsigned long ms = 0;
+            if (dd_tcp_ping(ping_hosts[pi], 443, &ms)) {
+                printf("[PASS] TCP ping %s:443 -> %lu ms\n", ping_hosts[pi], ms);
+            } else {
+                printf("[FAIL] TCP ping %s:443 -> baglanti kurulamadi\n", ping_hosts[pi]);
+                failures++;
+            }
+        }
+    }
+
     if (failures == 0) {
         printf("\nSonuc: TUM TESTLER BASARILI\n");
         return 0;
     }
     printf("\nSonuc: %d test basarisiz\n", failures);
+    printf("Onarim icin deneyin: discordirect autofix\n");
     return 1;
 }
 
-static int cli_update(void) {
+static int dd_run_powershell_script(const wchar_t *script_name) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    wchar_t cmdline[512];
+    wchar_t cmdline[640];
     DWORD exit_code = 1;
+    size_t needed;
 
-    if (wcslen(DD_UPDATE_COMMAND) + 1 > sizeof(cmdline) / sizeof(cmdline[0])) {
-        printf("ERROR: Guncelleme komutu cok uzun.\n");
+    needed = wcslen(DD_PS_SCRIPT_PREFIX) + wcslen(script_name) +
+             wcslen(DD_PS_SCRIPT_SUFFIX) + 1;
+    if (needed > sizeof(cmdline) / sizeof(cmdline[0])) {
+        printf("ERROR: Komut cok uzun.\n");
         return 1;
     }
-    wcscpy(cmdline, DD_UPDATE_COMMAND);
+    wcscpy(cmdline, DD_PS_SCRIPT_PREFIX);
+    wcscat(cmdline, script_name);
+    wcscat(cmdline, DD_PS_SCRIPT_SUFFIX);
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -308,9 +389,6 @@ static int cli_update(void) {
     ZeroMemory(&pi, sizeof(pi));
 
     fflush(NULL);
-    printf("DiscordDirect guncellemesi kontrol ediliyor...\n");
-    fflush(stdout);
-
     if (!CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
         printf("ERROR: PowerShell baslatilamadi (Win32 hata %lu)\n",
                (unsigned long)GetLastError());
@@ -324,18 +402,55 @@ static int cli_update(void) {
     return (int)exit_code;
 }
 
+static int cli_update(void) {
+    printf("DiscordDirect guncellemesi kontrol ediliyor...\n");
+    fflush(stdout);
+    return dd_run_powershell_script(L"update.ps1");
+}
+
+static int cli_autofix(void) {
+    printf("DiscordDirect otomatik onarim baslatiliyor...\n");
+    fflush(stdout);
+    return dd_run_powershell_script(L"autofix.ps1");
+}
+
+static int cli_uninstall(int assume_yes) {
+    if (!assume_yes) {
+        char answer[64];
+        size_t i = 0;
+        printf("DiscordDirect servisi, dosyalari ve PATH girdisi kaldirilacak.\n");
+        printf("Devam etmek istiyor musunuz? [Y/N]: ");
+        fflush(stdout);
+        if (!fgets(answer, sizeof(answer), stdin)) {
+            printf("\nKaldirma iptal edildi.\n");
+            return 1;
+        }
+        while (answer[i] == ' ' || answer[i] == '\t') i++;
+        if (answer[i] != 'y' && answer[i] != 'Y' &&
+            answer[i] != 'e' && answer[i] != 'E') {
+            printf("Kaldirma iptal edildi.\n");
+            return 0;
+        }
+    }
+    printf("DiscordDirect kaldiriliyor...\n");
+    fflush(stdout);
+    return dd_run_powershell_script(L"uninstall.ps1");
+}
+
 void cli_print_help(void) {
     dd_print_version();
     printf(
         "\nKullanim:\n"
         "  discordirect update     en son surumu kontrol et ve guncelle\n"
-        "  discordirect test       servis, hostlist ve HTTPS baglantisini test et\n"
+        "  discordirect test       servis, hostlist, HTTPS ve TCP ping gecikmesini test et\n"
         "  discordirect status     servis, hostlist ve dosya durumunu goster\n"
+        "  discordirect autofix    kurulumu, servisi ve PATH girdisini onar\n"
+        "  discordirect uninstall  [Y/N] sorarak kaldir (-y veya --yes ile sormadan)\n"
         "  discordirect version    surum bilgisini yazdir\n"
         "  discordirect help       bu yardimi goster\n"
         "\n"
         "Not: Kurulumdan sonra yeni bir terminalde 'discordirect' komutu kullanilabilir.\n"
-        "Servis secenekleri: DiscordDirect.exe --version, --log <dosya>, ...\n");
+        "Servis secenekleri: DiscordDirect.exe --version, --russia, --log <dosya>, ...\n");
 }
 
 int cli_handle_command(int argc, char *argv[]) {
@@ -345,6 +460,16 @@ int cli_handle_command(int argc, char *argv[]) {
         return -1;
 
     command = argv[1];
+    if (dd_strieq(command, "uninstall")) {
+        int assume_yes = 0;
+        if (argc == 3 && (dd_strieq(argv[2], "-y") || dd_strieq(argv[2], "--yes"))) {
+            assume_yes = 1;
+        } else if (argc > 2) {
+            printf("ERROR: 'uninstall' komutu yalnizca -y / --yes parametresini kabul eder.\n");
+            return 1;
+        }
+        return cli_uninstall(assume_yes);
+    }
     if (argc > 2) {
         printf("ERROR: '%s' komutu ek parametre kabul etmez.\n", command);
         return 1;
@@ -359,6 +484,8 @@ int cli_handle_command(int argc, char *argv[]) {
         return cli_test();
     if (dd_strieq(command, "update"))
         return cli_update();
+    if (dd_strieq(command, "autofix"))
+        return cli_autofix();
     if (dd_strieq(command, "help")) {
         cli_print_help();
         return 0;

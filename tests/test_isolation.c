@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include "blackwhitelist.h"
 #include "tls_sni.h"
+#include "dns_query.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -84,6 +85,37 @@ static unsigned int build_clienthello(unsigned char *buf, unsigned int cap,
         buf[3] = (unsigned char)((rec_len >> 8) & 0xFF);
         buf[4] = (unsigned char)(rec_len & 0xFF);
     }
+    return p;
+}
+
+/* Build a minimal DNS query packet for the given dotted hostname. */
+static unsigned int build_dns_query(unsigned char *buf, unsigned int cap,
+                                    const char *name, int response) {
+    unsigned int p = 0;
+    const char *label = name;
+    const char *dot;
+
+    (void)cap;
+    memset(buf, 0, 12);
+    buf[0] = 0x12; buf[1] = 0x34;
+    buf[2] = response ? 0x81 : 0x01;
+    buf[3] = 0x00;
+    buf[4] = 0x00; buf[5] = 0x01; /* QDCOUNT = 1 */
+    p = 12;
+    while ((dot = strchr(label, '.')) != NULL) {
+        unsigned int n = (unsigned int)(dot - label);
+        buf[p++] = (unsigned char)n;
+        memcpy(buf + p, label, n); p += n;
+        label = dot + 1;
+    }
+    {
+        unsigned int n = (unsigned int)strlen(label);
+        buf[p++] = (unsigned char)n;
+        memcpy(buf + p, label, n); p += n;
+    }
+    buf[p++] = 0x00; /* root label */
+    buf[p++] = 0x00; buf[p++] = 0x01; /* QTYPE A */
+    buf[p++] = 0x00; buf[p++] = 0x01; /* QCLASS IN */
     return p;
 }
 
@@ -170,6 +202,36 @@ int main(void) {
     /* Not TLS */
     memcpy(pkt, "GET / HTTP/1.1\r\nHost: discord.com\r\n\r\n", 38);
     CHECK(!tls_extract_sni((const char *)pkt, 38, &h, &hl), "HTTP is not TLS");
+
+    /* DNS QNAME parsing and hostlist-scoped Russia DNS redirect decisions */
+    len = build_dns_query(pkt, sizeof(pkt), "discord.com", 0);
+    CHECK(dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS query discord.com matches hostlist");
+    len = build_dns_query(pkt, sizeof(pkt), "gateway.discord.gg", 0);
+    CHECK(dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS query gateway.discord.gg matches hostlist");
+    len = build_dns_query(pkt, sizeof(pkt), "DISCORD.COM", 0);
+    CHECK(dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS query is case-insensitive");
+    len = build_dns_query(pkt, sizeof(pkt), "www.youtube.com", 0);
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS query www.youtube.com does not match");
+    len = build_dns_query(pkt, sizeof(pkt), "notdiscord.com", 0);
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS query notdiscord.com does not match");
+    len = build_dns_query(pkt, sizeof(pkt), "discord.com", 1);
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, len),
+          "DNS response is not treated as query");
+    len = build_dns_query(pkt, sizeof(pkt), "discord.com", 0);
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, 15),
+          "truncated DNS query does not match");
+    memset(pkt, 0, 32);
+    pkt[2] = 0x01; pkt[5] = 0x01; pkt[12] = 0xC0; pkt[13] = 0x0C;
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, 32),
+          "DNS compression pointer in question is rejected");
+    memset(pkt, 0x41, 32);
+    CHECK(!dns_query_matches_hostlist((const char *)pkt, 32),
+          "garbage DNS data does not match");
 
     blackwhitelist_free();
     printf("%d checks, %d failures\n", checks, failures);

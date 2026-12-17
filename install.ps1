@@ -1,7 +1,8 @@
 # DiscordDirect installer
 # Usage: irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/install.ps1 | iex
 param(
-    [switch]$SelfElevated
+    [switch]$SelfElevated,
+    [switch]$Russia
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,8 +60,10 @@ if (-not (Test-IsAdmin)) {
             throw "Kurulum betigi indirilemedi: $($_.Exception.Message)"
         }
         Set-Content -Path $tmpScript -Value $scriptText -Encoding UTF8
+        $elevatedArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tmpScript`"", '-SelfElevated')
+        if ($Russia) { $elevatedArgs += '-Russia' }
         $proc = Start-Process -FilePath 'powershell.exe' `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tmpScript`"", '-SelfElevated') `
+            -ArgumentList $elevatedArgs `
             -Verb RunAs -Wait -PassThru
         if ($proc.ExitCode -ne 0) {
             Write-Host "Kurulum basarisiz oldu (cikis kodu: $($proc.ExitCode))." -ForegroundColor Red
@@ -205,9 +208,19 @@ try {
         }
     }
 
+    # Remember the active profile so update/autofix keep Russia DNS mode.
+    $modeValue = if ($Russia) { 'russia' } else { 'standard' }
+    Set-Content -LiteralPath (Join-Path $InstallDir 'MODE.txt') -Value $modeValue -Encoding ASCII
+
     # --- Register and start the Windows service ----------------------------
     $exePath = Join-Path $InstallDir 'DiscordDirect.exe'
-    $binPath = "`"$exePath`""
+    $serviceArgs = if ($Russia) { ' --russia' } else { '' }
+    $binPath = "`"$exePath`"$serviceArgs"
+    $serviceDesc = if ($Russia) {
+        'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi (Rusya DNS modu)'
+    } else {
+        'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi'
+    }
     if ($existing) {
         Write-Host 'Servis yapilandirmasi guncelleniyor...'
         & sc.exe config $ServiceName 'binPath=' $binPath 'start=' 'auto' 'DisplayName=' 'DiscordDirect' | Out-Null
@@ -215,11 +228,11 @@ try {
     else {
         Write-Host 'DiscordDirect servisi olusturuluyor...'
         New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName 'DiscordDirect' `
-            -Description 'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi' `
+            -Description $serviceDesc `
             -StartupType Automatic | Out-Null
     }
     & sc.exe failure $ServiceName 'reset=' '86400' 'actions=' 'restart/5000/restart/10000/restart/30000' | Out-Null
-    & sc.exe description $ServiceName 'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi' | Out-Null
+    & sc.exe description $ServiceName $serviceDesc | Out-Null
 
     Start-Service -Name $ServiceName
     $svc = Get-Service -Name $ServiceName
@@ -231,6 +244,10 @@ try {
     Write-Host ''
     Write-Host "DiscordDirect $versionText kuruldu ve calisiyor." -ForegroundColor Green
     Write-Host "Kurulum klasoru: $InstallDir"
+    if ($Russia) {
+        Write-Host 'Rusya modu etkin: yalnizca Discord DNS sorgulari Yandex DNS adresine yonlendirilir.' -ForegroundColor Yellow
+        Write-Host 'Adresler: 77.88.8.8:1253 (IPv4) / 2a02:6b8::feed:0ff:1253 (IPv6). Windows DNS ayarlari degismez.'
+    }
     Write-Host 'Discord uygulamasini normal kisayolundan acabilirsiniz. Ekstra pencere acilmaz.'
     Write-Host 'Yeni bir terminalde discordirect update / test / status komutlarini kullanabilirsiniz.'
     Write-Host "Komut klasoru PATH ortamina eklendi: $(Join-Path $InstallDir 'bin')"
