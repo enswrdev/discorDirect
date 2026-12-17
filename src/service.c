@@ -3,7 +3,7 @@
 #include "goodbyedpi.h"
 #include "service.h"
 
-#define SERVICE_NAME "GoodbyeDPI"
+#define SERVICE_NAME "DiscordDirect"
 
 static SERVICE_STATUS ServiceStatus;
 static SERVICE_STATUS_HANDLE hStatus;
@@ -51,7 +51,7 @@ int service_register(int argc, char *argv[])
 void service_main(int argc __attribute__((unused)),
                   char *argv[] __attribute__((unused)))
 {
-    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS; 
+    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     ServiceStatus.dwCurrentState = SERVICE_RUNNING;
     ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
     ServiceStatus.dwWin32ExitCode = 0;

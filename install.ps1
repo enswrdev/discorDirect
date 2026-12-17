@@ -1,0 +1,191 @@
+# DiscordDirect installer
+# Usage: irm https://raw.githubusercontent.com/enswrdev/discorDirect/main/install.ps1 | iex
+param(
+    [switch]$SelfElevated
+)
+
+$ErrorActionPreference = 'Stop'
+$Repo = 'enswrdev/discorDirect'
+$ScriptUrl = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
+$ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+$ServiceName = 'DiscordDirect'
+$InstallDir = Join-Path $env:ProgramFiles 'DiscordDirect'
+$RequiredFiles = @('DiscordDirect.exe', 'WinDivert.dll', 'WinDivert64.sys', 'discord-hosts.txt', 'LICENSE', 'VERSION.txt')
+
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($id)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# Only the installation needs administrator rights. Self-elevate once via UAC.
+if (-not (Test-IsAdmin)) {
+    Write-Host 'DiscordDirect kurulumu yonetici yetkisi gerektirir. UAC izni isteniyor...' -ForegroundColor Yellow
+    $tmpScript = Join-Path ([IO.Path]::GetTempPath()) ("DiscordDirect-install-" + [Guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $scriptText = (Invoke-WebRequest -Uri $ScriptUrl -UseBasicParsing).Content
+        }
+        catch {
+            throw "Kurulum betigi indirilemedi: $($_.Exception.Message)"
+        }
+        Set-Content -Path $tmpScript -Value $scriptText -Encoding UTF8
+        $proc = Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tmpScript`"", '-SelfElevated') `
+            -Verb RunAs -Wait -PassThru
+        if ($proc.ExitCode -ne 0) {
+            Write-Host "Kurulum basarisiz oldu (cikis kodu: $($proc.ExitCode))." -ForegroundColor Red
+        }
+    }
+    catch {
+        Write-Host "HATA: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host 'PowerShell penceresini yonetici olarak acip komutu tekrar calistirabilirsiniz.' -ForegroundColor Yellow
+    }
+    finally {
+        Remove-Item -LiteralPath $tmpScript -Force -ErrorAction SilentlyContinue
+    }
+    return
+}
+
+$tempDir = $null
+try {
+    # --- System checks -----------------------------------------------------
+    if (-not [Environment]::Is64BitOperatingSystem) {
+        throw 'DiscordDirect yalnizca 64-bit Windows (x64) uzerinde calisir.'
+    }
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    if ($arch -eq 'x86' -and $env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
+    if ($arch -ne 'AMD64') {
+        throw "Desteklenmeyen islemci mimarisi: $arch. Bu surum Windows x64 icindir."
+    }
+    $build = [Environment]::OSVersion.Version.Build
+    if ($build -lt 17763) {
+        throw "Windows 10 1809 (build 17763) veya daha yeni bir Windows surumu gerekli. Algilanan build: $build"
+    }
+    Write-Host "Windows $([Environment]::OSVersion.Version) (x64) uygun." -ForegroundColor Green
+
+    # --- Download latest stable release ------------------------------------
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $headers = @{
+        'User-Agent' = 'DiscordDirect-Installer'
+        'Accept'     = 'application/vnd.github+json'
+    }
+    Write-Host 'En son kararli surum bilgisi aliniyor...'
+    try {
+        $release = Invoke-RestMethod -Uri $ApiUrl -Headers $headers
+    }
+    catch {
+        throw "GitHub Releases bilgisi alinamadi. Internet baglantinizi kontrol edin. Ayrinti: $($_.Exception.Message)"
+    }
+    if (-not $release -or -not $release.assets) {
+        throw 'Yayinlanmis bir DiscordDirect surumu bulunamadi.'
+    }
+    $versionText = if ($release.tag_name) { [string]$release.tag_name } else { 'bilinmiyor' }
+    $zipAsset = $release.assets | Where-Object { $_.name -eq 'DiscordDirect-win64.zip' } | Select-Object -First 1
+    $sumAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+    if (-not $zipAsset) { throw 'Surumde DiscordDirect-win64.zip dosyasi bulunamadi.' }
+    if (-not $sumAsset) { throw 'Surumde SHA256SUMS.txt dosyasi bulunamadi. Dosya butunlugu dogrulanamadigi icin kurulum durduruldu.' }
+
+    Write-Host "Surum $versionText indiriliyor..."
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) ("DiscordDirect-install-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+    $zipPath = Join-Path $tempDir 'DiscordDirect-win64.zip'
+    $sumPath = Join-Path $tempDir 'SHA256SUMS.txt'
+    $extractDir = Join-Path $tempDir 'extracted'
+    Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath -UseBasicParsing -Headers @{ 'User-Agent' = 'DiscordDirect-Installer' }
+    Invoke-WebRequest -Uri $sumAsset.browser_download_url -OutFile $sumPath -UseBasicParsing -Headers @{ 'User-Agent' = 'DiscordDirect-Installer' }
+
+    # --- Verify SHA-256 checksums ------------------------------------------
+    $sums = @{}
+    foreach ($line in (Get-Content -LiteralPath $sumPath)) {
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+[* ]?(.+?)\s*$') {
+            $sums[$Matches[2]] = $Matches[1].ToLowerInvariant()
+        }
+    }
+    function Assert-Sha256 {
+        param([string]$Path, [string]$Expected, [string]$Label)
+        if (-not $Expected) { throw "SHA-256 kaydi bulunamadi: $Label" }
+        $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $Expected.ToLowerInvariant()) {
+            throw "SHA-256 dogrulamasi basarisiz: $Label (beklenen $Expected, bulunan $actual). Kurulum durduruldu."
+        }
+    }
+    if (-not $sums.ContainsKey('DiscordDirect-win64.zip')) {
+        throw 'SHA256SUMS.txt icinde DiscordDirect-win64.zip kaydi yok.'
+    }
+    Assert-Sha256 -Path $zipPath -Expected $sums['DiscordDirect-win64.zip'] -Label 'DiscordDirect-win64.zip'
+    Write-Host 'Arsiv SHA-256 dogrulamasi basarili.' -ForegroundColor Green
+
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    foreach ($name in $RequiredFiles) {
+        $filePath = Join-Path $extractDir $name
+        if (-not (Test-Path -LiteralPath $filePath)) {
+            throw "Arsivde gerekli dosya yok: $name"
+        }
+        if (-not $sums.ContainsKey($name)) {
+            throw "SHA256SUMS.txt icinde $name kaydi yok."
+        }
+        Assert-Sha256 -Path $filePath -Expected $sums[$name] -Label $name
+    }
+    Write-Host 'Tum dosyalarin SHA-256 dogrulamasi basarili.' -ForegroundColor Green
+
+    # --- Stop existing service/process (idempotent reinstall) --------------
+    $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($existing) {
+        if ($existing.Status -ne 'Stopped') {
+            Write-Host 'Mevcut DiscordDirect servisi durduruluyor...'
+            Stop-Service -Name $ServiceName -Force
+            $existing.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15))
+        }
+    }
+    Get-Process -Name 'DiscordDirect' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+
+    # --- Copy files ---------------------------------------------------------
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }
+    foreach ($name in $RequiredFiles) {
+        Copy-Item -LiteralPath (Join-Path $extractDir $name) -Destination (Join-Path $InstallDir $name) -Force
+    }
+
+    # --- Register and start the Windows service ----------------------------
+    $exePath = Join-Path $InstallDir 'DiscordDirect.exe'
+    $binPath = "`"$exePath`""
+    if ($existing) {
+        Write-Host 'Servis yapilandirmasi guncelleniyor...'
+        & sc.exe config $ServiceName 'binPath=' $binPath 'start=' 'auto' 'DisplayName=' 'DiscordDirect' | Out-Null
+    }
+    else {
+        Write-Host 'DiscordDirect servisi olusturuluyor...'
+        New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName 'DiscordDirect' `
+            -Description 'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi' `
+            -StartupType Automatic | Out-Null
+    }
+    & sc.exe failure $ServiceName 'reset=' '86400' 'actions=' 'restart/5000/restart/10000/restart/30000' | Out-Null
+    & sc.exe description $ServiceName 'DiscordDirect - Discord baglantilari icin hostlist tabanli DPI atlatma servisi' | Out-Null
+
+    Start-Service -Name $ServiceName
+    $svc = Get-Service -Name $ServiceName
+    try { $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) }
+    catch { throw 'DiscordDirect servisi baslatilamadi. Olay Gunlugu (Event Viewer) kayitlarini kontrol edin.' }
+
+    Write-Host ''
+    Write-Host "DiscordDirect $versionText kuruldu ve calisiyor." -ForegroundColor Green
+    Write-Host "Kurulum klasoru: $InstallDir"
+    Write-Host 'Discord uygulamasini normal kisayolundan acabilirsiniz. Ekstra pencere acilmaz.'
+    Write-Host "Kaldirmak icin: irm https://raw.githubusercontent.com/$Repo/main/uninstall.ps1 | iex"
+}
+catch {
+    Write-Host "HATA: $($_.Exception.Message)" -ForegroundColor Red
+    if ($SelfElevated) {
+        Read-Host 'Kapatmak icin Enter tusuna basin' | Out-Null
+    }
+    exit 1
+}
+finally {
+    if ($tempDir -and (Test-Path -LiteralPath $tempDir)) {
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
