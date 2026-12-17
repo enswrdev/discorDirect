@@ -11,6 +11,7 @@ permissions:
   contents: write
 
 env:
+  GIT_DEFAULT_HASH: sha256
   WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.0-D.zip
   WINDIVERT_NAME: WinDivert-2.2.0-D.zip
   WINDIVERT_BASENAME: WinDivert-2.2.0-D
@@ -21,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6.0.3
 
       - name: Run hostlist and TLS SNI isolation unit tests
         run: bash tests/run_tests.sh

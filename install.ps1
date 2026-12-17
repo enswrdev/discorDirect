@@ -63,7 +63,8 @@ try {
     if ($build -lt 17763) {
         throw "Windows 10 1809 (build 17763) veya daha yeni bir Windows surumu gerekli. Algilanan build: $build"
     }
-    Write-Host "Windows $([Environment]::OSVersion.Version) (x64) uygun." -ForegroundColor Green
+    $osName = if ($build -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+    Write-Host "$osName (build $build, x64) uygun." -ForegroundColor Green
 
     # --- Download latest stable release ------------------------------------
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -76,6 +77,13 @@ try {
         $release = Invoke-RestMethod -Uri $ApiUrl -Headers $headers
     }
     catch {
+        $statusCode = $null
+        if ($_.Exception.Response) {
+            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
+        }
+        if ($statusCode -eq 404) {
+            throw 'Henuz yayinlanmis bir DiscordDirect surumu bulunamadi. Lutfen daha sonra tekrar deneyin.'
+        }
         throw "GitHub Releases bilgisi alinamadi. Internet baglantinizi kontrol edin. Ayrinti: $($_.Exception.Message)"
     }
     if (-not $release -or -not $release.assets) {
