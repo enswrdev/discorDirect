@@ -71,7 +71,20 @@ try {
     if (Test-Path -LiteralPath $InstallDir) {
         $found = $true
         Write-Host "Kurulum dosyalari siliniyor: $InstallDir"
-        Remove-Item -LiteralPath $InstallDir -Recurse -Force
+        $removed = $false
+        for ($i = 0; $i -lt 10; $i++) {
+            try {
+                Remove-Item -LiteralPath $InstallDir -Recurse -Force
+                $removed = $true
+                break
+            }
+            catch {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if (-not $removed) {
+            throw "Kurulum klasoru silinemedi (dosyalar hala kullanimda olabilir): $InstallDir"
+        }
     }
 
     if ($found) {

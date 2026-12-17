@@ -56,7 +56,7 @@ Yakalanan bir paket için:
 **Eşleşme varsa** Discord bağlantısına şu işlemler uygulanır:
 
 - TCP ClientHello/HTTP isteği 2 baytlık parçalara ayrılarak ters sırada gönderilir (native fragmentation + reverse fragmentation).
-- Hatalı TCP checksum ve hatalı SEQ/ACK değerine sahip sahte paketler gönderilir (GoodbyeDPI Fake Request Mode).
+- TTL değeri 5 olan sahte paketler gönderilir (GoodbyeDPI Fake Request Mode; GoodbyeDPI-Turkey'in önerdiği `-5 --set-ttl 5` ayarına karşılık gelir). TTL yalnızca eşleşen bağlantılarda kullanılır.
 
 **Eşleşme yoksa** veya SNI/Host okunamıyorsa paket hiçbir değişiklik yapılmadan ve checksum yeniden hesaplanmadan geri gönderilir.
 
@@ -137,7 +137,7 @@ GitHub Actions (`Build and Test DiscordDirect`):
 
 ## Test kapsamı hakkında not
 
-Otomatik testler hostlist eşleşme kurallarını, TLS SNI ayrıştırmayı, ECH/snı olmayan durumların atlanmasını ve WinDivert filtre ifadesinin derlenmesini doğrular. Gerçek bir internet servis sağlayıcısının DPI davranışına karşı canlı trafik testi ve Discord uygulamasının uçtan uca bağlantı testi bu depodaki otomatik testlerin kapsamında değildir; hedef ağda ayrıca denenmelidir.
+Otomatik testler hostlist eşleşme kurallarını, TLS SNI ayrıştırmayı, ECH/SNI olmayan durumların atlanmasını ve WinDivert filtre ifadesinin derlenmesini doğrular. Canlı ağ testi yapılan bir ISS ortamında `discord.com` eşleşirken `youtube.com`, Cloudflare ve Google bağlantılarının değiştirilmediği paket günlüğünde doğrulanmıştır. Farklı ISS'lerin DPI davranışı değişebilir; Superonline gibi bazı ağlarda farklı TTL değeri gerekebilir (`--set-ttl 3` gibi). Discord uygulamasının uçtan uca oturum açma testi hedef ağda ayrıca denenmelidir.
 
 ## Lisans ve kaynak
 
